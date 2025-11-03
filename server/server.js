@@ -16,7 +16,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'your-super-secret-key-for-jwt-that
 // как секретный файл в окружении Render.
 if (!admin.apps.length) {
   try {
-    const serviceAccount = require('./serviceAccountKey.json');
+    const serviceAccount = require(path.join(__dirname, '..', 'serviceAccountKey.json'));
     admin.initializeApp({
       credential: admin.credential.cert(serviceAccount)
     });
