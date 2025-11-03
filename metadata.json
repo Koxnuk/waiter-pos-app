@@ -1,0 +1,5 @@
+{
+  "name": "Waiter's Assistant",
+  "description": "A web application for waiters to manage shifts, tables, menus, and orders in a restaurant. It allows adding tables, managing a detailed menu with categories and products, taking orders, calculating bills with discounts, and completing orders.",
+  "requestFramePermissions": []
+}
