@@ -20,7 +20,7 @@
 
 ### 📁 Структура проекта
 waiter-pos-app/
-├── client/ # Клиентская часть (React + Vite)
+├── client/
 │ ├── src/
 │ │ ├── components/
 │ │ ├── assets/
@@ -28,11 +28,12 @@ waiter-pos-app/
 │ │ └── types.ts
 │ ├── package.json
 │ └── vite.config.ts
-├── server/ # Серверная часть (Node.js + Express)
+├── server/
 │ ├── server.js
 │ ├── generate-key.js
 │ ├── package.json
 │ └── serviceAccountKey.json
+├── .gitignore
 ├── package.json
 └── README.md
 code
