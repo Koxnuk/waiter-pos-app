@@ -231,17 +231,6 @@ TypeScript: строгая типизация
 Логи: доступны в дашборде Render.
 
 Статус сервиса: отслеживается Render.
-# 🔗 Полезные ссылки
-
-React Documentation
-
-Express Documentation
-
-Socket.IO Documentation
-
-Tailwind CSS
-
-Render Documentation
 
 Сделано с ❤️ для оптимизации работы ресторанов!
 code
