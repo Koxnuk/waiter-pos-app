@@ -63,6 +63,10 @@ web_modules/
 *.sln
 *.sw?
 
-# Sensitive info
+# Sensitive info & local DB
 /server/serviceAccountKey.json
+/server/data/
+*.db
+*.db-wal
+*.db-shm
 .env

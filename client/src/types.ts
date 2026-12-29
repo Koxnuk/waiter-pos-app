@@ -6,7 +6,7 @@ export interface Product {
 
 export interface Subcategory {
   id: string;
-  name:string;
+  name: string;
   products: Product[];
 }
 
@@ -23,6 +23,7 @@ export interface OrderItem {
 }
 
 export type DiscountType = 'percentage' | 'fixed';
+export type PaymentMethod = 'cash' | 'card';
 
 export interface Discount {
   type: DiscountType;
@@ -47,6 +48,7 @@ export interface CompletedOrder {
   subtotal: number;
   total: number;
   discountAmount: number;
+  paymentMethod?: PaymentMethod;
   completedAt: number;
   waiterName: string;
 }
@@ -59,4 +61,25 @@ export interface ShiftHistoryEntry {
   orders: CompletedOrder[];
   totalRevenue: number;
   waiters: string[];
+}
+
+export interface VenueInfo {
+  slug: string;
+  name: string;
+  currency: string;
+  status: 'active' | 'suspended';
+  plan: 'trial' | 'pro';
+  expiresAt: number;
+  isExpired: boolean;
+}
+
+export interface VenueSummary extends VenueInfo {
+  createdAt: number;
+  stats: {
+    shiftActive: boolean;
+    activeTables: number;
+    activeWaiters: number;
+    completedShifts: number;
+    totalRevenue: number;
+  };
 }

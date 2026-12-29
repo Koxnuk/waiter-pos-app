@@ -1,86 +1,197 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import io from 'socket.io-client';
-import type { Table, OrderItem, Discount, DiscountType, Category, Product, Role, CompletedOrder, ShiftHistoryEntry } from './types';
-import { MenuIcon, TableIcon, PlusIcon, BackIcon, CheckIcon, HistoryIcon, UserGroupIcon, TrashIcon, ClipboardListIcon } from './components/icons';
+import type {
+  Table,
+  OrderItem,
+  Discount,
+  DiscountType,
+  Category,
+  Product,
+  Role,
+  CompletedOrder,
+  ShiftHistoryEntry,
+  VenueInfo,
+  PaymentMethod,
+} from './types';
+import {
+  MenuIcon,
+  TableIcon,
+  PlusIcon,
+  BackIcon,
+  CheckIcon,
+  HistoryIcon,
+  UserGroupIcon,
+  TrashIcon,
+  ClipboardListIcon,
+} from './components/icons';
 import Modal from './components/Modal';
+import SuperAdminPanel from './components/SuperAdminPanel';
 import logo from './assets/logo.png';
 
-// Подключаемся к WebSocket серверу
 const socket = io();
+const CURRENCIES = ['₽', 'BYN', 'AED', '$', '€', '₸'];
 
-// --- Вспомогательные функции ---
 const calculateTotal = (orderItems: OrderItem[], discount: Discount | null) => {
-    const subtotal = orderItems.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
-    if (!discount) return { subtotal, total: subtotal, discountAmount: 0 };
-    
-    let discountAmount = 0;
-    if (discount.type === 'percentage') {
-        discountAmount = (subtotal * discount.value) / 100;
-    } else {
-        discountAmount = discount.value;
-    }
-    const total = Math.max(0, subtotal - discountAmount);
-    return { subtotal, total, discountAmount };
+  const subtotal = orderItems.reduce(
+    (acc, item) => acc + item.product.price * item.quantity,
+    0
+  );
+  if (!discount) return { subtotal, total: subtotal, discountAmount: 0 };
+  const discountAmount =
+    discount.type === 'percentage'
+      ? (subtotal * discount.value) / 100
+      : discount.value;
+  const total = Math.max(0, subtotal - discountAmount);
+  return { subtotal, total, discountAmount };
 };
 
+function getInitialVenueFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const fromUrl = params.get('venue')?.trim();
+  return fromUrl || null;
+}
 
 export default function App() {
-  // --- Управление состоянием ---
-  const [shiftActive, setShiftActive] = useState<boolean>(false);
+  // --- SaaS / Multi-Tenant state ---
+  const [venueSlug, setVenueSlug] = useState<string | null>(getInitialVenueFromUrl);
+  const [venueInfo, setVenueInfo] = useState<VenueInfo | null>(null);
+  const [venueError, setVenueError] = useState<string | null>(null);
+  const [loadingVenue, setLoadingVenue] = useState(false);
+
+  const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
+  const [adminLoginModalOpen, setAdminLoginModalOpen] = useState(false);
+  const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
+
+  const [trialModalOpen, setTrialModalOpen] = useState(false);
+  const [trialError, setTrialError] = useState<string | null>(null);
+  const [trialCreated, setTrialCreated] = useState<{
+    name: string;
+    slug: string;
+    managerKey: string;
+  } | null>(null);
+
+  // --- POS State ---
+  const [shiftActive, setShiftActive] = useState(false);
   const [shiftStartTime, setShiftStartTime] = useState<number | null>(null);
-  const [shiftDuration, setShiftDuration] = useState<string>('00:00:00');
+  const [shiftDuration, setShiftDuration] = useState('00:00:00');
   const [shiftHistory, setShiftHistory] = useState<ShiftHistoryEntry[]>([]);
-  
+
   const [currentUserRole, setCurrentUserRole] = useState<Role | null>(null);
   const [managerToken, setManagerToken] = useState<string | null>(null);
   const [currentWaiterName, setCurrentWaiterName] = useState<string | null>(null);
   const [activeWaiters, setActiveWaiters] = useState<string[]>([]);
-  
-  const [preShiftView, setPreShiftView] = useState<'role_selection' | 'waiter_login' | 'manager_login'>('role_selection');
-  const [view, setView] = useState<'tables' | 'menu' | 'history' | 'waiters' | 'shift_history'>('tables');
-  
+
+  const [preShiftView, setPreShiftView] = useState<
+    'role_selection' | 'waiter_login' | 'manager_login'
+  >('role_selection');
+  const [view, setView] = useState<
+    'tables' | 'menu' | 'history' | 'waiters' | 'shift_history'
+  >('tables');
+
   const [tables, setTables] = useState<Table[]>([]);
   const [menu, setMenu] = useState<Category[]>([]);
   const [orderHistory, setOrderHistory] = useState<CompletedOrder[]>([]);
   const [selectedTable, setSelectedTable] = useState<Table | null>(null);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
+  const [menuSearch, setMenuSearch] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
 
-  // Состояния модальных окон
+  // Modals
   const [startShiftModalOpen, setStartShiftModalOpen] = useState(false);
   const [endShiftKeyModalOpen, setEndShiftKeyModalOpen] = useState(false);
   const [addTableModalOpen, setAddTableModalOpen] = useState(false);
   const [addItemModalOpen, setAddItemModalOpen] = useState(false);
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [completeOrderModalOpen, setCompleteOrderModalOpen] = useState(false);
-  const [addMenuModal, setAddMenuModal] = useState<{type: 'category' | 'subcategory' | 'product', parentId?: string} | null>(null);
-  const [deleteConfirmation, setDeleteConfirmation] = useState<{ type: string, id: string, name: string } | null>(null);
+  const [addMenuModal, setAddMenuModal] = useState<{
+    type: 'category' | 'subcategory' | 'product';
+    parentId?: string;
+  } | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<{
+    type: string;
+    id: string;
+    name: string;
+  } | null>(null);
   const [managerKeyError, setManagerKeyError] = useState<string | null>(null);
-  const [discountError, setDiscountError] = useState<string | null>(null); // <-- НОВОЕ СОСТОЯНИЕ
+  const [discountError, setDiscountError] = useState<string | null>(null);
 
-  // --- Эффекты ---
+  const currency = venueInfo?.currency || '₽';
+  const apiBase = venueSlug ? `/api/v/${encodeURIComponent(venueSlug)}` : '';
+
+  const selectVenue = (slug: string | null) => {
+    setVenueSlug(slug);
+    setVenueInfo(null);
+    setVenueError(null);
+    setCurrentUserRole(null);
+    setManagerToken(null);
+    setCurrentWaiterName(null);
+    setSelectedTable(null);
+    setPreShiftView('role_selection');
+    const url = new URL(window.location.href);
+    if (slug) {
+      url.searchParams.set('venue', slug);
+    } else {
+      url.searchParams.delete('venue');
+    }
+    window.history.replaceState({}, '', url.toString());
+  };
+
+  // --- Load Venue Info + State + Socket Room ---
   useEffect(() => {
-    // Получаем начальное состояние с сервера
-    const fetchInitialData = async () => {
+    if (!venueSlug) return;
+    let cancelled = false;
+
+    const loadVenue = async () => {
+      setLoadingVenue(true);
+      setVenueError(null);
       try {
-        const res = await fetch('/api/state');
-        const data = await res.json();
-        setShiftActive(data.shiftActive);
-        setShiftStartTime(data.shiftStartTime);
-        setTables(data.tables);
-        setMenu(data.menu);
-        setOrderHistory(data.orderHistory);
-        setActiveWaiters(data.activeWaiters);
-        setShiftHistory(data.shiftHistory);
-      } catch (error) {
-        console.error("Не удалось получить начальное состояние:", error);
+        const infoRes = await fetch(`/api/venues/${encodeURIComponent(venueSlug)}/info`);
+        if (!infoRes.ok) {
+          const err = await infoRes.json().catch(() => ({}));
+          if (!cancelled) setVenueError(err.message || 'Заведение не найдено');
+          return;
+        }
+        const info: VenueInfo = await infoRes.json();
+        if (cancelled) return;
+        setVenueInfo(info);
+
+        if (info.status !== 'active' || info.isExpired) {
+          return;
+        }
+
+        const stateRes = await fetch(`/api/v/${encodeURIComponent(venueSlug)}/state`);
+        if (stateRes.ok) {
+          const data = await stateRes.json();
+          if (!cancelled) {
+            setShiftActive(data.shiftActive);
+            setShiftStartTime(data.shiftStartTime);
+            setTables(data.tables);
+            setMenu(data.menu);
+            setOrderHistory(data.orderHistory);
+            setActiveWaiters(data.activeWaiters);
+            setShiftHistory(data.shiftHistory);
+          }
+        }
+        socket.emit('join_venue', venueSlug);
+      } catch {
+        if (!cancelled) setVenueError('Ошибка подключения к серверу');
+      } finally {
+        if (!cancelled) setLoadingVenue(false);
       }
     };
-    
-    fetchInitialData();
-    
-    // Подписываемся на обновления состояния от сервера
-    socket.on('state_update', (data) => {
+
+    loadVenue();
+
+    const onStateUpdate = (data: {
+      shiftActive: boolean;
+      shiftStartTime: number | null;
+      tables: Table[];
+      menu: Category[];
+      orderHistory: CompletedOrder[];
+      activeWaiters: string[];
+      shiftHistory: ShiftHistoryEntry[];
+    }) => {
       setShiftActive(data.shiftActive);
       setShiftStartTime(data.shiftStartTime);
       setTables(data.tables);
@@ -88,13 +199,14 @@ export default function App() {
       setOrderHistory(data.orderHistory);
       setActiveWaiters(data.activeWaiters);
       setShiftHistory(data.shiftHistory);
-    });
-
-    // Отписываемся при размонтировании компонента
-    return () => {
-      socket.off('state_update');
     };
-  }, []);
+
+    socket.on('state_update', onStateUpdate);
+    return () => {
+      cancelled = true;
+      socket.off('state_update', onStateUpdate);
+    };
+  }, [venueSlug]);
 
   useEffect(() => {
     if (shiftActive && shiftStartTime) {
@@ -112,82 +224,136 @@ export default function App() {
     setShiftDuration('00:00:00');
   }, [shiftActive, shiftStartTime]);
 
+  // --- Super Admin Login & Trial Registration ---
+  const handleSuperAdminLogin = async (key: string) => {
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminKey: key }),
+      });
+      const data = await res.json();
+      if (res.ok && data.token) {
+        setSuperAdminToken(data.token);
+        setAdminLoginModalOpen(false);
+        setAdminLoginError(null);
+      } else {
+        setAdminLoginError(data.message || 'Неверный ключ');
+      }
+    } catch {
+      setAdminLoginError('Ошибка подключения');
+    }
+  };
 
-  // --- Обработчики событий (теперь асинхронные) ---
+  const handleRegisterTrial = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setTrialError(null);
+    const form = e.currentTarget;
+    const name = (form.elements.namedItem('venueName') as HTMLInputElement).value.trim();
+    const currencyVal = (form.elements.namedItem('venueCurrency') as HTMLSelectElement).value;
+    const managerKey = (form.elements.namedItem('trialKey') as HTMLInputElement).value.trim();
+
+    try {
+      const res = await fetch('/api/venues/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          currency: currencyVal,
+          managerKey: managerKey || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTrialError(data.message || 'Не удалось создать заведение');
+        return;
+      }
+      setTrialModalOpen(false);
+      setTrialCreated({
+        name: data.venue.name,
+        slug: data.venue.slug,
+        managerKey: data.managerKey,
+      });
+    } catch {
+      setTrialError('Ошибка подключения к серверу');
+    }
+  };
+
+  // --- POS Action Handlers ---
   const handleConfirmStartShift = async () => {
-    await fetch('/api/shift/start', { method: 'POST' });
+    await fetch(`${apiBase}/shift/start`, { method: 'POST' });
     setStartShiftModalOpen(false);
     setCurrentUserRole(null);
     setPreShiftView('role_selection');
   };
-  
+
   const handleConfirmEndShift = async (key: string) => {
     try {
-        const res = await fetch('/api/shift/end', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ managerKey: key, duration: shiftDuration }),
-        });
-        if (res.ok) {
-            setEndShiftKeyModalOpen(false);
-            setManagerKeyError(null);
-            setCurrentUserRole(null);
-            setManagerToken(null);
-        } else {
-            const errorData = await res.json();
-            setManagerKeyError(errorData.message || 'Произошла ошибка');
-        }
-    } catch (error) {
-        setManagerKeyError('Ошибка сервера.');
+      const res = await fetch(`${apiBase}/shift/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ managerKey: key, duration: shiftDuration }),
+      });
+      if (res.ok) {
+        setEndShiftKeyModalOpen(false);
+        setManagerKeyError(null);
+        setCurrentUserRole(null);
+        setManagerToken(null);
+      } else {
+        const errorData = await res.json();
+        setManagerKeyError(errorData.message || 'Произошла ошибка');
+      }
+    } catch {
+      setManagerKeyError('Ошибка сервера.');
     }
   };
-  
+
   const handleSwitchUser = () => {
     setCurrentUserRole(null);
     setManagerToken(null);
     setCurrentWaiterName(null);
+    setSelectedTable(null);
     setPreShiftView('role_selection');
   };
-  
+
   const handleManagerLogin = async (key: string) => {
-     try {
-        const res = await fetch('/api/auth/manager', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ managerKey: key }),
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-            setManagerKeyError(null);
-            setManagerToken(data.token ?? null);
-            setCurrentUserRole('manager');
-            setView('waiters');
-        } else {
-            setManagerKeyError(data.message || 'Неверный ключ.');
-        }
-    } catch (error) {
-        setManagerKeyError('Ошибка подключения.');
+    try {
+      const res = await fetch(`${apiBase}/auth/manager`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ managerKey: key }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setManagerKeyError(null);
+        setManagerToken(data.token ?? null);
+        setCurrentUserRole('manager');
+        setView('waiters');
+      } else {
+        setManagerKeyError(data.message || 'Неверный ключ.');
+      }
+    } catch {
+      setManagerKeyError('Ошибка подключения.');
     }
   };
-  
+
   const handleWaiterLogin = async (name: string) => {
     const trimmedName = name.trim();
-    if (trimmedName) {
-      await fetch('/api/waiter/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: trimmedName }),
-      });
-      setCurrentUserRole('waiter');
-      setCurrentWaiterName(trimmedName);
-      setView('tables');
-    }
+    if (!trimmedName) return;
+    await fetch(`${apiBase}/waiter/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: trimmedName }),
+    });
+    setCurrentUserRole('waiter');
+    setCurrentWaiterName(trimmedName);
+    setView('tables');
   };
 
   const handleAddTable = async (name: string) => {
     const trimmedName = name.trim();
     if (!trimmedName) return;
-    await fetch('/api/tables', {
+    await fetch(`${apiBase}/tables`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: trimmedName }),
@@ -195,22 +361,29 @@ export default function App() {
     setAddTableModalOpen(false);
   };
 
-  const handleSelectTable = (table: Table) => setSelectedTable(table);
+  const handleDeleteEmptyTable = async (tableId: string) => {
+    const res = await fetch(`${apiBase}/tables/${tableId}`, { method: 'DELETE' });
+    if (res.ok && selectedTable?.id === tableId) {
+      setSelectedTable(null);
+    }
+  };
 
   const handleUpdateOrder = async (tableId: string, orderItems: OrderItem[]) => {
-      await fetch(`/api/tables/${tableId}/order`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderItems }),
-      });
+    await fetch(`${apiBase}/tables/${tableId}/order`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderItems }),
+    });
   };
 
   const handleAddItemToOrder = (product: Product) => {
-    const currentTable = tables.find(t => t.id === selectedTable?.id);
+    const currentTable = tables.find((t) => t.id === selectedTable?.id);
     if (!currentTable) return;
-    const existingItem = currentTable.orderItems.find(item => item.product.id === product.id);
+    const existingItem = currentTable.orderItems.find(
+      (item) => item.product.id === product.id
+    );
     const updatedOrderItems = existingItem
-      ? currentTable.orderItems.map(item =>
+      ? currentTable.orderItems.map((item) =>
           item.product.id === product.id
             ? { ...item, quantity: item.quantity + 1 }
             : item
@@ -218,75 +391,75 @@ export default function App() {
       : [...currentTable.orderItems, { product, quantity: 1 }];
     handleUpdateOrder(currentTable.id, updatedOrderItems);
   };
-  
+
   const handleRemoveItemFromOrder = (productId: string) => {
-    const currentTable = tables.find(t => t.id === selectedTable?.id);
+    const currentTable = tables.find((t) => t.id === selectedTable?.id);
     if (!currentTable) return;
-    const updatedOrderItems = currentTable.orderItems.flatMap(item => {
+    const updatedOrderItems = currentTable.orderItems.flatMap((item) => {
       if (item.product.id !== productId) return [item];
       return item.quantity > 1 ? [{ ...item, quantity: item.quantity - 1 }] : [];
     });
     handleUpdateOrder(currentTable.id, updatedOrderItems);
   };
 
-  // ИЗМЕНЕННАЯ ФУНКЦИЯ
   const handleApplyDiscount = async (type: DiscountType, value: number) => {
-      if (!selectedTable) return;
-
-      // --- ВАЛИДАЦИЯ НА КЛИЕНТЕ ---
-      if (type === 'fixed' && value > tableTotal.subtotal) {
-          setDiscountError(`Скидка не может быть больше суммы заказа (${tableTotal.subtotal} руб.)`);
-          return;
+    if (!selectedTable) return;
+    if (type === 'fixed' && value > tableTotal.subtotal) {
+      setDiscountError(
+        `Скидка не может быть больше суммы заказа (${tableTotal.subtotal} ${currency})`
+      );
+      return;
+    }
+    if (type === 'percentage' && value > 100) {
+      setDiscountError('Процентная скидка не может быть больше 100%');
+      return;
+    }
+    setDiscountError(null);
+    try {
+      const res = await fetch(`${apiBase}/tables/${selectedTable.id}/discount`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, value }),
+      });
+      if (!res.ok) {
+        const errorData = await res.json();
+        setDiscountError(errorData.message || 'Произошла ошибка на сервере');
+      } else {
+        setDiscountModalOpen(false);
       }
-      if (type === 'percentage' && value > 100) {
-          setDiscountError('Процентная скидка не может быть больше 100%');
-          return;
-      }
-      // --- КОНЕЦ ВАЛИДАЦИИ ---
-
-      setDiscountError(null); // Очищаем предыдущие ошибки
-
-      try {
-          const res = await fetch(`/api/tables/${selectedTable.id}/discount`, {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ type, value }),
-          });
-
-          if (!res.ok) {
-              const errorData = await res.json();
-              setDiscountError(errorData.message || 'Произошла ошибка на сервере');
-          } else {
-              setDiscountModalOpen(false); // Закрываем модальное окно только при успехе
-          }
-      } catch (error) {
-          setDiscountError('Ошибка подключения к серверу.');
-      }
+    } catch {
+      setDiscountError('Ошибка подключения к серверу.');
+    }
   };
-  
+
   const handleRemoveDiscount = async () => {
     if (!selectedTable) return;
-    await fetch(`/api/tables/${selectedTable.id}/discount`, { method: 'DELETE' });
-  }
+    await fetch(`${apiBase}/tables/${selectedTable.id}/discount`, {
+      method: 'DELETE',
+    });
+  };
 
   const handleCompleteOrder = async () => {
     if (!selectedTable || !currentWaiterName) return;
-    await fetch('/api/orders/complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tableId: selectedTable.id, waiterName: currentWaiterName }),
+    await fetch(`${apiBase}/orders/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: selectedTable.id,
+        waiterName: currentWaiterName,
+        paymentMethod,
+      }),
     });
     setSelectedTable(null);
     setCompleteOrderModalOpen(false);
+    setPaymentMethod('cash');
   };
-  
+
   const handleAddMenuItem = async (name: string, price?: number) => {
     if (!addMenuModal) return;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (managerToken) {
-      headers.Authorization = `Bearer ${managerToken}`;
-    }
-    await fetch('/api/menu', {
+    if (managerToken) headers.Authorization = `Bearer ${managerToken}`;
+    await fetch(`${apiBase}/menu`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...addMenuModal, name, price }),
@@ -294,500 +467,1201 @@ export default function App() {
     setAddMenuModal(null);
   };
 
-  const handleDeleteItem = (type: string, id: string, name: string) => {
-    setDeleteConfirmation({ type, id, name });
-  };
-
   const handleConfirmDelete = async () => {
     if (!deleteConfirmation) return;
     const { type, id } = deleteConfirmation;
     let url = '';
     if (['category', 'subcategory', 'product'].includes(type)) {
-      url = `/api/menu/${type}/${id}`;
+      url = `${apiBase}/menu/${type}/${id}`;
     } else if (type === 'shift') {
-      url = `/api/shift/${id}`;
+      url = `${apiBase}/shift/${id}`;
     }
-    
     if (url) {
-        const headers: Record<string, string> = {};
-        if (managerToken) {
-          headers.Authorization = `Bearer ${managerToken}`;
-        }
-        await fetch(url, { method: 'DELETE', headers });
+      const headers: Record<string, string> = {};
+      if (managerToken) headers.Authorization = `Bearer ${managerToken}`;
+      await fetch(url, { method: 'DELETE', headers });
     }
-    
     setDeleteConfirmation(null);
   };
 
-  // --- Мемоизированные значения ---
+  // --- Memoized values ---
+  const currentSelectedTable = useMemo(
+    () => tables.find((t) => t.id === selectedTable?.id) || null,
+    [tables, selectedTable]
+  );
+
   const tableTotal = useMemo(() => {
-    const currentTable = tables.find(t => t.id === selectedTable?.id);
-    if (!currentTable) return { subtotal: 0, total: 0, discountAmount: 0 };
-    return calculateTotal(currentTable.orderItems, currentTable.discount);
-  }, [selectedTable, tables]);
-  
+    if (!currentSelectedTable) return { subtotal: 0, total: 0, discountAmount: 0 };
+    return calculateTotal(currentSelectedTable.orderItems, currentSelectedTable.discount);
+  }, [currentSelectedTable]);
+
   const waiterStats = useMemo(() => {
-    const stats: { [key: string]: number } = {};
-    orderHistory.forEach(order => {
-        if (order.waiterName) {
-            stats[order.waiterName] = (stats[order.waiterName] || 0) + 1;
-        }
+    const stats: Record<string, number> = {};
+    orderHistory.forEach((order) => {
+      if (order.waiterName) {
+        stats[order.waiterName] = (stats[order.waiterName] || 0) + 1;
+      }
     });
     return stats;
   }, [orderHistory]);
-  
-  const currentSelectedTable = useMemo(() => tables.find(t => t.id === selectedTable?.id), [tables, selectedTable]);
 
-  // --- Рендер-логика ---
-  const WaiterApp = () => (
-     <div className="min-h-screen flex bg-gray-900 text-gray-200">
-        <aside className="w-20 lg:w-64 bg-gray-900 border-r border-gray-800 p-4 flex flex-col">
-            <h1 className="text-xl lg:text-3xl font-bold text-white mb-2"><span className="hidden lg:inline">{currentWaiterName}</span></h1>
-            <p className="text-sm text-gray-400 mb-6 hidden lg:block">Роль: <span className="font-semibold text-white capitalize">{currentUserRole}</span></p>
-            <nav className="flex flex-col space-y-2">
-                <button onClick={() => { setView('tables'); setSelectedTable(null); }} className={`flex items-center p-3 rounded-lg transition-colors ${view === 'tables' ? 'bg-blue-600 text-white' : 'hover:bg-gray-800'}`}>
-                    <TableIcon className="h-6 w-6" />
-                    <span className="ml-4 hidden lg:inline">Столы</span>
-                </button>
-            </nav>
-            <div className="mt-auto space-y-2">
-                <button onClick={handleSwitchUser} className="w-full bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 px-4 rounded-lg transition-colors">
-                    <span className="hidden lg:inline">Сменить пользователя</span>
-                    <span className="lg:hidden">
-                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6 mx-auto"><path strokeLinecap="round" strokeLinejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" /></svg>
-                    </span>
-                </button>
-            </div>
-        </aside>
-  
-        <main className="flex-1 p-6 overflow-y-auto">
-          {currentSelectedTable ? (
-            <div>
-              <button onClick={() => setSelectedTable(null)} className="flex items-center text-blue-400 hover:text-blue-300 mb-4">
-                <BackIcon className="w-5 h-5 mr-2" />
-                Назад к столам
-              </button>
-              <div className="bg-gray-800 rounded-lg p-6">
-                <div className="flex justify-between items-center mb-6">
-                  <h2 className="text-3xl font-bold">Стол: {currentSelectedTable.name}</h2>
-                  <button onClick={() => setAddItemModalOpen(true)} className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg">
-                    <PlusIcon className="w-5 h-5 mr-2" />
-                    Добавить товар
-                  </button>
-                </div>
-                <div className="space-y-2 mb-6">
-                  {currentSelectedTable.orderItems.length === 0 ? (
-                    <p className="text-gray-400">В заказе пока нет товаров.</p>
-                  ) : (
-                    currentSelectedTable.orderItems.map(item => (
-                      <div key={item.product.id} className="flex justify-between items-center bg-gray-700 p-3 rounded-md">
-                        <div>
-                          <p className="font-semibold">{item.product.name}</p>
-                          <p className="text-sm text-gray-400">{item.product.price} руб. / шт.</p>
-                        </div>
-                        <div className="flex items-center space-x-4">
-                          <p className="font-bold w-24 text-right">{item.product.price * item.quantity} руб.</p>
-                          <div className="flex items-center">
-                            <button onClick={() => handleRemoveItemFromOrder(item.product.id)} className="text-gray-400 hover:text-white p-1 rounded-full hover:bg-gray-600 transition-colors">
-                              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                <path fillRule="evenodd" d="M5 10a1 1 0 011-1h8a1 1 0 110 2H6a1 1 0 01-1-1z" clipRule="evenodd" />
-                              </svg>
-                            </button>
-                            <span className="font-mono text-lg w-8 text-center select-none">{item.quantity}</span>
-                            <button onClick={() => handleAddItemToOrder(item.product)} className="text-gray-400 hover:text-white p-1 rounded-full hover:bg-gray-600 transition-colors">
-                              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                <path fillRule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 110 2h-3v3a1 1 0 11-2 0v-3H6a1 1 0 110-2h3V6a1 1 0 011-1z" clipRule="evenodd" />
-                              </svg>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-                <div className="border-t border-gray-700 pt-4">
-                    <div className="flex justify-between text-lg">
-                        <span>Подытог:</span>
-                        <span>{tableTotal.subtotal} руб.</span>
-                    </div>
-                    {currentSelectedTable.discount && (
-                         <div className="flex justify-between text-lg text-yellow-400">
-                            <span>Скидка ({currentSelectedTable.discount.type === 'percentage' ? `${currentSelectedTable.discount.value}%` : `${currentSelectedTable.discount.value} руб.`}):</span>
-                            <span>- {tableTotal.discountAmount.toFixed(2)} руб.</span>
-                            <button onClick={handleRemoveDiscount} className="text-red-500 hover:text-red-400 ml-2 text-xs">Удалить</button>
-                        </div>
-                    )}
-                    <div className="flex justify-between text-2xl font-bold mt-2">
-                        <span>Итого:</span>
-                        <span>{tableTotal.total.toFixed(2)} руб.</span>
-                    </div>
-                </div>
-                <div className="flex justify-end space-x-4 mt-6">
-                    <button onClick={() => setDiscountModalOpen(true)} className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2 px-6 rounded-lg">Скидка</button>
-                    <button
-                      onClick={() => setCompleteOrderModalOpen(true)}
-                      disabled={currentSelectedTable.orderItems.length === 0}
-                      className="bg-green-600 hover:bg-green-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-bold py-2 px-6 rounded-lg flex items-center"
-                    >
-                      <CheckIcon className="w-5 h-5 mr-2" />
-                      Завершить заказ
-                    </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div>
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-3xl font-bold">Активные столы</h2>
-                <button onClick={() => setAddTableModalOpen(true)} className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg">
-                  <PlusIcon className="w-5 h-5 mr-2" />
-                  Добавить стол
-                </button>
-              </div>
-              {tables.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                  {tables.map(table => (
-                      <div key={table.id} onClick={() => handleSelectTable(table)} className="bg-gray-800 p-6 rounded-lg cursor-pointer hover:bg-gray-700 border border-gray-700 hover:border-blue-500 transition-all">
-                      <h3 className="text-xl font-bold mb-2">{table.name}</h3>
-                      <p className="text-gray-400">Сумма: {calculateTotal(table.orderItems, table.discount).total.toFixed(2)} руб.</p>
-                      <p className="text-xs text-gray-500 mt-2">Открыт: {new Date(table.createdAt).toLocaleTimeString()}</p>
-                      </div>
-                  ))}
-                  </div>
-              ) : (
-                  <div className="text-center py-16">
-                      <p className="text-gray-400 text-lg">Нет активных столов.</p>
-                      <p className="text-gray-500">Нажмите "Добавить стол", чтобы начать.</p>
-                  </div>
-              )}
+  const currentShiftRevenue = useMemo(
+    () => orderHistory.reduce((acc, o) => acc + o.total, 0),
+    [orderHistory]
+  );
+
+  const filteredMenu = useMemo(() => {
+    const q = menuSearch.trim().toLowerCase();
+    if (!q) return menu;
+    return menu
+      .map((cat) => ({
+        ...cat,
+        products: cat.products.filter((p) => p.name.toLowerCase().includes(q)),
+        subcategories: cat.subcategories
+          .map((sub) => ({
+            ...sub,
+            products: sub.products.filter((p) => p.name.toLowerCase().includes(q)),
+          }))
+          .filter((sub) => sub.products.length > 0),
+      }))
+      .filter((cat) => cat.products.length > 0 || cat.subcategories.length > 0);
+  }, [menu, menuSearch]);
+
+  // --- Super Admin View ---
+  if (superAdminToken) {
+    return (
+      <SuperAdminPanel
+        token={superAdminToken}
+        onLogout={() => setSuperAdminToken(null)}
+        onOpenVenue={(slug) => {
+          setSuperAdminToken(null);
+          selectVenue(slug);
+        }}
+      />
+    );
+  }
+
+  // --- SaaS Landing / Venue Picker ---
+  if (!venueSlug || venueError) {
+    return (
+      <div className="min-h-screen bg-gray-900 text-gray-100 flex flex-col justify-center items-center p-4">
+        <div className="w-full max-w-md bg-gray-800 border border-gray-700 rounded-2xl p-6 sm:p-8 shadow-2xl">
+          <div className="text-center mb-6">
+            <img src={logo} alt="Waiter POS" className="w-16 h-16 mx-auto mb-3 rounded-xl" />
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">Waiter&apos;s Assistant POS</h1>
+            <p className="text-sm text-gray-400 mt-1">
+              Облачная POS-система для кафе и ресторанов
+            </p>
+          </div>
+
+          {venueError && (
+            <div className="bg-red-900/40 border border-red-700 text-red-200 text-sm px-4 py-3 rounded-lg mb-4">
+              {venueError}
             </div>
           )}
-        </main>
-      </div>
-  );
-  
-  const ManagerApp = () => (
-     <div className="min-h-screen flex bg-gray-900 text-gray-200">
-        <aside className="w-20 lg:w-64 bg-gray-900 border-r border-gray-800 p-4 flex flex-col">
-            <h1 className="text-xl lg:text-3xl font-bold text-white mb-2"><span className="hidden lg:inline">Менеджер</span></h1>
-            <p className="text-sm text-gray-400 mb-6 hidden lg:block">Роль: <span className="font-semibold text-white capitalize">{currentUserRole}</span></p>
-            <nav className="flex flex-col space-y-2">
-                 <button onClick={() => setView('waiters')} className={`flex items-center p-3 rounded-lg transition-colors ${view === 'waiters' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'}`}>
-                    <UserGroupIcon className="h-6 w-6" />
-                    <span className="ml-4 hidden lg:inline">Официанты</span>
-                </button>
-                <button onClick={() => setView('menu')} className={`flex items-center p-3 rounded-lg transition-colors ${view === 'menu' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'}`}>
-                    <MenuIcon className="h-6 w-6" />
-                    <span className="ml-4 hidden lg:inline">Меню</span>
-                </button>
-                <button onClick={() => setView('history')} className={`flex items-center p-3 rounded-lg transition-colors ${view === 'history' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'}`}>
-                    <HistoryIcon className="h-6 w-6" />
-                    <span className="ml-4 hidden lg:inline">Заказы (текущая смена)</span>
-                </button>
-                 <button onClick={() => setView('shift_history')} className={`flex items-center p-3 rounded-lg transition-colors ${view === 'shift_history' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'}`}>
-                    <ClipboardListIcon className="h-6 w-6" />
-                    <span className="ml-4 hidden lg:inline">История смен</span>
-                </button>
-            </nav>
-            <div className="mt-auto space-y-2">
-               <button onClick={handleSwitchUser} className="w-full bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 px-4 rounded-lg transition-colors mb-2">
-                 <span className="hidden lg:inline">Сменить пользователя</span>
-                 <span className="lg:hidden">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6 mx-auto"><path strokeLinecap="round" strokeLinejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" /></svg>
-                 </span>
-               </button>
-               <button onClick={() => setEndShiftKeyModalOpen(true)} className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded-lg transition-colors">
-                    <span className="hidden lg:inline">Завершить смену</span>
-                    <span className="lg:hidden">
-                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6 mx-auto"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9" /></svg>
-                    </span>
-                </button>
-            </div>
-        </aside>
-  
-        <main className="flex-1 p-6 overflow-y-auto">
-          {view === 'waiters' ? (
-             <div>
-                <h2 className="text-3xl font-bold mb-6">Активные официанты (за смену)</h2>
-                {activeWaiters.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {activeWaiters.map((name) => (
-                      <div key={name} className="bg-gray-800 p-6 rounded-lg border border-gray-700">
-                        <h3 className="text-xl font-bold text-purple-400">{name}</h3>
-                        <p className="text-gray-300 mt-2">Завершено заказов: <span className="text-2xl font-bold text-white">{waiterStats[name] || 0}</span></p>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-center py-16">
-                      <p className="text-gray-400 text-lg">Нет активных официантов в этой смене.</p>
-                      <p className="text-gray-500">Вошедшие в систему официанты появятся здесь.</p>
-                  </div>
-                )}
-             </div>
-          ) : view === 'menu' ? (
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const slugVal = (
+                e.currentTarget.elements.namedItem('venueCode') as HTMLInputElement
+              ).value
+                .trim()
+                .toLowerCase();
+              if (slugVal) selectVenue(slugVal);
+            }}
+            className="space-y-3"
+          >
+            <label className="block text-xs font-semibold uppercase tracking-wider text-gray-400">
+              Код вашего заведения
+            </label>
+            <input
+              type="text"
+              name="venueCode"
+              defaultValue={venueSlug || ''}
+              placeholder="Например: demo или cafe-luna"
+              className="w-full bg-gray-900 border border-gray-600 rounded-xl p-3 text-white font-mono"
+              required
+            />
+            <button
+              type="submit"
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition-colors"
+            >
+              Войти в заведение
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-4">
+            <button
+              onClick={() => selectVenue('demo')}
+              className="bg-gray-700 hover:bg-gray-600 text-white text-sm font-semibold py-2.5 px-3 rounded-xl transition-colors"
+            >
+              Открыть Демо-кафе
+            </button>
+            <button
+              onClick={() => {
+                setTrialError(null);
+                setTrialModalOpen(true);
+              }}
+              className="bg-green-600/20 hover:bg-green-600/30 border border-green-600/50 text-green-300 text-sm font-semibold py-2.5 px-3 rounded-xl transition-colors"
+            >
+              7 дней бесплатно
+            </button>
+          </div>
+
+          <div className="mt-6 pt-5 border-t border-gray-700 text-center">
+            <button
+              onClick={() => {
+                setAdminLoginError(null);
+                setAdminLoginModalOpen(true);
+              }}
+              className="text-xs text-gray-400 hover:text-purple-300 transition-colors"
+            >
+              Панель владельца платформы (Super Admin) →
+            </button>
+          </div>
+        </div>
+
+        {/* Super Admin Login Modal */}
+        <Modal
+          title="Вход Супер-Админа"
+          isOpen={adminLoginModalOpen}
+          onClose={() => setAdminLoginModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const k = (
+                e.currentTarget.elements.namedItem('adminKey') as HTMLInputElement
+              ).value;
+              handleSuperAdminLogin(k);
+            }}
+            className="space-y-3"
+          >
+            <p className="text-sm text-gray-400">
+              Введите мастер-ключ владельца SaaS-платформы для управления клиентами и подписками.
+            </p>
+            <input
+              type="password"
+              name="adminKey"
+              placeholder="Мастер-ключ (по умолчанию: admin-master-key)"
+              className="w-full bg-gray-700 border border-gray-600 rounded-lg p-3 text-white"
+              required
+              autoFocus
+            />
+            {adminLoginError && <p className="text-red-400 text-sm">{adminLoginError}</p>}
+            <button
+              type="submit"
+              className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-lg"
+            >
+              Войти в панель
+            </button>
+          </form>
+        </Modal>
+
+        {/* Self-Serve 7-Day Trial Modal */}
+        <Modal
+          title="Запустить своё заведение (7 дней бесплатно)"
+          isOpen={trialModalOpen}
+          onClose={() => setTrialModalOpen(false)}
+        >
+          <form onSubmit={handleRegisterTrial} className="space-y-3">
             <div>
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-3xl font-bold">Управление меню</h2>
-                <button onClick={() => setAddMenuModal({type: 'category'})} className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg">
-                  <PlusIcon className="w-5 h-5 mr-2" />
-                  Добавить категорию
+              <label className="block text-xs text-gray-400 mb-1">Название заведения</label>
+              <input
+                name="venueName"
+                placeholder="Например: Кофейня Арома"
+                className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white"
+                required
+                autoFocus
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Валюта</label>
+              <select
+                name="venueCurrency"
+                className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white"
+              >
+                {CURRENCIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">
+                Придумайте ключ менеджера (или оставьте пустым)
+              </label>
+              <input
+                name="trialKey"
+                placeholder="Автогенерация"
+                className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white font-mono text-sm"
+              />
+            </div>
+            {trialError && <p className="text-red-400 text-sm">{trialError}</p>}
+            <button
+              type="submit"
+              className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-lg"
+            >
+              Создать рабочее пространство
+            </button>
+          </form>
+        </Modal>
+
+        {/* Trial Created Modal */}
+        <Modal
+          title="Заведение создано!"
+          isOpen={!!trialCreated}
+          onClose={() => setTrialCreated(null)}
+        >
+          {trialCreated && (
+            <div className="space-y-4">
+              <p className="text-sm text-gray-300">
+                Ваше пространство <strong className="text-white">{trialCreated.name}</strong> активно на 7 дней. Сохраните ключ менеджера:
+              </p>
+              <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 space-y-2">
+                <div>
+                  <p className="text-xs text-gray-400">Код заведения</p>
+                  <p className="font-mono text-blue-300">{trialCreated.slug}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-400">Ключ менеджера</p>
+                  <p className="font-mono text-lg font-bold text-green-400">
+                    {trialCreated.managerKey}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  const slug = trialCreated.slug;
+                  setTrialCreated(null);
+                  selectVenue(slug);
+                }}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg"
+              >
+                Перейти в POS-систему →
+              </button>
+            </div>
+          )}
+        </Modal>
+      </div>
+    );
+  }
+
+  if (loadingVenue || !venueInfo) {
+    return (
+      <div className="min-h-screen bg-gray-900 flex items-center justify-center text-gray-400">
+        Загрузка заведения...
+      </div>
+    );
+  }
+
+  // --- Suspended / Expired Screen ---
+  if (venueInfo.status !== 'active' || venueInfo.isExpired) {
+    return (
+      <div className="min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-gray-800 border border-red-700/60 rounded-2xl p-6 text-center space-y-4">
+          <h1 className="text-2xl font-bold text-white">{venueInfo.name}</h1>
+          <p className="text-red-300">
+            {venueInfo.status === 'suspended'
+              ? 'Доступ к заведению временно приостановлен администратором.'
+              : 'Срок действия подписки истёк. Продлите доступ, чтобы продолжить работу.'}
+          </p>
+          <p className="text-xs text-gray-400">
+            Дата окончания: {new Date(venueInfo.expiresAt).toLocaleDateString()}
+          </p>
+          <button
+            onClick={() => selectVenue(null)}
+            className="w-full bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2.5 rounded-xl"
+          >
+            Выбрать другое заведение
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Waiter App View (Mobile + Tablet + Desktop) ---
+  const renderWaiterApp = () => (
+    <div className="min-h-screen flex flex-col md:flex-row bg-gray-900 text-gray-200 pb-20 md:pb-0">
+      <aside className="hidden md:flex md:w-64 bg-gray-900 border-r border-gray-800 p-4 flex-col">
+        <div className="mb-6">
+          <p className="text-xs text-blue-400 font-semibold uppercase tracking-wider">
+            {venueInfo.name}
+          </p>
+          <h1 className="text-2xl font-bold text-white mt-1">{currentWaiterName}</h1>
+          <p className="text-xs text-gray-400">Официант · {shiftDuration}</p>
+        </div>
+        <nav className="flex flex-col space-y-2">
+          <button
+            onClick={() => {
+              setView('tables');
+              setSelectedTable(null);
+            }}
+            className={`flex items-center p-3 rounded-xl transition-colors ${
+              view === 'tables' ? 'bg-blue-600 text-white' : 'hover:bg-gray-800'
+            }`}
+          >
+            <TableIcon className="h-5 w-5" />
+            <span className="ml-3 font-medium">Столы ({tables.length})</span>
+          </button>
+        </nav>
+        <div className="mt-auto space-y-2">
+          <button
+            onClick={handleSwitchUser}
+            className="w-full bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors"
+          >
+            Сменить пользователя
+          </button>
+          <button
+            onClick={() => selectVenue(null)}
+            className="w-full text-xs text-gray-400 hover:text-white py-1.5"
+          >
+            Сменить заведение
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile top bar */}
+      <header className="md:hidden sticky top-0 z-20 bg-gray-800/95 backdrop-blur border-b border-gray-700 px-4 py-3 flex items-center justify-between">
+        <div>
+          <p className="text-xs text-blue-400 font-semibold">{venueInfo.name}</p>
+          <p className="font-bold text-white text-sm">{currentWaiterName} · {shiftDuration}</p>
+        </div>
+        <button
+          onClick={handleSwitchUser}
+          className="text-xs bg-gray-700 px-3 py-1.5 rounded-lg text-gray-200"
+        >
+          Выйти
+        </button>
+      </header>
+
+      <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
+        {currentSelectedTable ? (
+          <div className="max-w-3xl mx-auto">
+            <button
+              onClick={() => setSelectedTable(null)}
+              className="flex items-center text-blue-400 hover:text-blue-300 mb-4 py-1"
+            >
+              <BackIcon className="w-5 h-5 mr-1.5" />
+              Назад к столам
+            </button>
+            <div className="bg-gray-800 border border-gray-700 rounded-2xl p-4 sm:p-6">
+              <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                <h2 className="text-2xl sm:text-3xl font-bold">
+                  Стол: {currentSelectedTable.name}
+                </h2>
+                <button
+                  onClick={() => {
+                    setMenuSearch('');
+                    setAddItemModalOpen(true);
+                  }}
+                  className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl"
+                >
+                  <PlusIcon className="w-5 h-5 mr-1.5" />
+                  Добавить товар
                 </button>
               </div>
-              <div className="space-y-6">
-                {menu.map(category => (
-                  <div key={category.id} className="bg-gray-800 p-4 rounded-lg">
-                    <div className="flex justify-between items-center mb-3">
-                      <h3 className="text-xl font-semibold">{category.name}</h3>
-                       <div className="flex items-center space-x-4">
-                        {category.subcategories.length === 0 && (
-                            <button onClick={() => setAddMenuModal({type: 'product', parentId: category.id})} className="text-blue-400 hover:text-blue-300 text-sm">Добавить продукт</button>
-                        )}
-                        {category.products.length === 0 && (
-                            <button onClick={() => setAddMenuModal({type: 'subcategory', parentId: category.id})} className="text-blue-400 hover:text-blue-300 text-sm">Добавить подкатегорию</button>
-                        )}
-                         <button onClick={() => handleDeleteItem('category', category.id, category.name)} className="text-red-500 hover:text-red-400">
-                           <TrashIcon className="w-5 h-5" />
-                         </button>
-                       </div>
-                    </div>
-                     {category.products.length > 0 && category.subcategories.length === 0 && (
-                        <div className="space-y-1 pl-4 mb-2">
-                            {category.products.map(prod => (
-                                <div key={prod.id} className="flex justify-between items-center text-gray-400">
-                                    <span>{prod.name}</span>
-                                    <div className="flex items-center">
-                                      <span>{prod.price} руб.</span>
-                                      <button onClick={() => handleDeleteItem('product', prod.id, prod.name)} className="text-red-500 hover:text-red-400 ml-4">
-                                          <TrashIcon className="w-4 h-4" />
-                                      </button>
-                                    </div>
-                                </div>
-                            ))}
+              <div className="space-y-2 mb-6">
+                {currentSelectedTable.orderItems.length === 0 ? (
+                  <p className="text-gray-400 py-4 text-center">В заказе пока нет товаров.</p>
+                ) : (
+                  currentSelectedTable.orderItems.map((item) => (
+                    <div
+                      key={item.product.id}
+                      className="flex justify-between items-center bg-gray-700/80 p-3 rounded-xl gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold truncate">{item.product.name}</p>
+                        <p className="text-xs text-gray-400">
+                          {item.product.price} {currency} / шт.
+                        </p>
+                      </div>
+                      <div className="flex items-center space-x-3 shrink-0">
+                        <p className="font-bold text-right">
+                          {item.product.price * item.quantity} {currency}
+                        </p>
+                        <div className="flex items-center bg-gray-800 rounded-lg p-0.5">
+                          <button
+                            onClick={() => handleRemoveItemFromOrder(item.product.id)}
+                            className="text-gray-300 hover:text-white w-8 h-8 flex items-center justify-center rounded-md hover:bg-gray-600"
+                          >
+                            −
+                          </button>
+                          <span className="font-mono text-base w-7 text-center select-none">
+                            {item.quantity}
+                          </span>
+                          <button
+                            onClick={() => handleAddItemToOrder(item.product)}
+                            className="text-gray-300 hover:text-white w-8 h-8 flex items-center justify-center rounded-md hover:bg-gray-600"
+                          >
+                            +
+                          </button>
                         </div>
-                     )}
-                    {category.subcategories.length > 0 && <div className="space-y-3 pt-2 pl-4 border-l-2 border-gray-700">
-                      {category.subcategories.map(sub => (
-                         <div key={sub.id}>
-                            <div className="flex justify-between items-center mb-2">
-                              <h4 className="text-lg font-medium text-gray-300">{sub.name}</h4>
-                               <div className="flex items-center space-x-2">
-                                <button onClick={() => setAddMenuModal({type: 'product', parentId: sub.id})} className="text-blue-400 hover:text-blue-300 text-sm">Добавить продукт</button>
-                                <button onClick={() => handleDeleteItem('subcategory', sub.id, sub.name)} className="text-red-500 hover:text-red-400">
-                                  <TrashIcon className="w-5 h-5" />
-                                </button>
-                               </div>
-                            </div>
-                             <div className="space-y-1 pl-4">
-                              {sub.products.map(prod => (
-                                 <div key={prod.id} className="flex justify-between items-center text-gray-400">
-                                  <span>{prod.name}</span>
-                                  <div className="flex items-center">
-                                    <span>{prod.price} руб.</span>
-                                    <button onClick={() => handleDeleteItem('product', prod.id, prod.name)} className="text-red-500 hover:text-red-400 ml-4">
-                                      <TrashIcon className="w-4 h-4" />
-                                    </button>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                         </div>
-                      ))}
-                    </div>}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="border-t border-gray-700 pt-4 space-y-1">
+                <div className="flex justify-between text-base">
+                  <span className="text-gray-400">Подытог:</span>
+                  <span>
+                    {tableTotal.subtotal} {currency}
+                  </span>
+                </div>
+                {currentSelectedTable.discount && (
+                  <div className="flex justify-between items-center text-base text-yellow-400">
+                    <span>
+                      Скидка (
+                      {currentSelectedTable.discount.type === 'percentage'
+                        ? `${currentSelectedTable.discount.value}%`
+                        : `${currentSelectedTable.discount.value} ${currency}`}
+                      ):
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span>
+                        − {tableTotal.discountAmount.toFixed(2)} {currency}
+                      </span>
+                      <button
+                        onClick={handleRemoveDiscount}
+                        className="text-red-400 hover:text-red-300 text-xs underline"
+                      >
+                        Убрать
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex justify-between text-2xl font-bold pt-2">
+                  <span>Итого:</span>
+                  <span>
+                    {tableTotal.total.toFixed(2)} {currency}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row justify-end gap-3 mt-6">
+                {currentSelectedTable.orderItems.length === 0 && (
+                  <button
+                    onClick={() => handleDeleteEmptyTable(currentSelectedTable.id)}
+                    className="bg-red-900/50 hover:bg-red-800/60 text-red-200 font-semibold py-2.5 px-4 rounded-xl"
+                  >
+                    Удалить пустой стол
+                  </button>
+                )}
+                <button
+                  onClick={() => setDiscountModalOpen(true)}
+                  className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2.5 px-5 rounded-xl"
+                >
+                  Скидка
+                </button>
+                <button
+                  onClick={() => setCompleteOrderModalOpen(true)}
+                  disabled={currentSelectedTable.orderItems.length === 0}
+                  className="bg-green-600 hover:bg-green-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-bold py-2.5 px-6 rounded-xl flex items-center justify-center"
+                >
+                  <CheckIcon className="w-5 h-5 mr-2" />
+                  Завершить заказ
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div className="flex justify-between items-center mb-6 gap-2">
+              <h2 className="text-2xl sm:text-3xl font-bold">Активные столы</h2>
+              <button
+                onClick={() => setAddTableModalOpen(true)}
+                className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl"
+              >
+                <PlusIcon className="w-5 h-5 mr-1.5" />
+                Добавить стол
+              </button>
+            </div>
+            {tables.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {tables.map((table) => (
+                  <div
+                    key={table.id}
+                    onClick={() => setSelectedTable(table)}
+                    className="bg-gray-800 p-5 rounded-2xl cursor-pointer hover:bg-gray-750 border border-gray-700 hover:border-blue-500 transition-all active:scale-[0.99]"
+                  >
+                    <div className="flex justify-between items-start mb-2">
+                      <h3 className="text-xl font-bold">{table.name}</h3>
+                      <span className="text-xs bg-gray-700 text-gray-300 px-2 py-0.5 rounded-full">
+                        {table.orderItems.reduce((s, i) => s + i.quantity, 0)} поз.
+                      </span>
+                    </div>
+                    <p className="text-lg font-semibold text-blue-300">
+                      {calculateTotal(table.orderItems, table.discount).total.toFixed(2)}{' '}
+                      {currency}
+                    </p>
+                    <p className="text-xs text-gray-500 mt-2">
+                      Открыт: {new Date(table.createdAt).toLocaleTimeString()}
+                    </p>
                   </div>
                 ))}
               </div>
-            </div>
-          ) : view === 'shift_history' ? (
-              <div>
-                   <h2 className="text-3xl font-bold mb-6">История смен</h2>
-                   <div className="space-y-4">
-                      {shiftHistory.length > 0 ? (
-                          shiftHistory.map(shift => (
-                              <div key={shift.id} className="bg-gray-800 rounded-lg">
-                                  <div className="w-full flex justify-between items-center p-4 text-left">
-                                      <div>
-                                          <p className="font-bold text-lg">Смена от {new Date(shift.startTime).toLocaleString()}</p>
-                                          <p className="text-sm text-gray-400">Длительность: {shift.duration} &bull; Выручка: {shift.totalRevenue.toFixed(2)} руб.</p>
-                                      </div>
-                                      <div className="flex items-center space-x-4">
-                                         <button onClick={() => handleDeleteItem('shift', shift.id, `смену от ${new Date(shift.startTime).toLocaleString()}`)} className="text-red-500 hover:text-red-400">
-                                           <TrashIcon className="w-5 h-5" />
-                                         </button>
-                                         <button onClick={() => setExpandedShiftId(expandedShiftId === shift.id ? null : shift.id)}>
-                                           <svg xmlns="http://www.w3.org/2000/svg" className={`h-6 w-6 transition-transform ${expandedShiftId === shift.id ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                           </svg>
-                                         </button>
-                                      </div>
-                                  </div>
-                                  {expandedShiftId === shift.id && (
-                                      <div className="p-4 border-t border-gray-700">
-                                          <h4 className="font-semibold mb-2">Заказы за смену:</h4>
-                                          {shift.orders.length > 0 ? shift.orders.map(order => (
-                                             <div key={order.id} className="bg-gray-700 p-3 rounded-md mb-2">
-                                                 <div className="flex justify-between">
-                                                      <div>
-                                                         <p className="font-bold">{order.tableName} ({order.waiterName})</p>
-                                                         <p className="text-xs text-gray-400">{new Date(order.completedAt).toLocaleTimeString()}</p>
-                                                      </div>
-                                                      <p className="font-bold">{order.total.toFixed(2)} руб.</p>
-                                                 </div>
-                                             </div>
-                                          )) : <p className="text-gray-400">Заказов за эту смену не было.</p>}
-                                      </div>
-                                  )}
-                              </div>
-                          ))
-                      ) : (
-                          <div className="text-center py-16">
-                              <p className="text-gray-400 text-lg">История смен пуста.</p>
-                              <p className="text-gray-500">Завершенные смены будут отображаться здесь.</p>
-                          </div>
-                      )}
-                   </div>
+            ) : (
+              <div className="text-center py-16">
+                <p className="text-gray-400 text-lg">Нет активных столов.</p>
+                <p className="text-gray-500 text-sm mt-1">
+                  Нажмите «Добавить стол», чтобы начать обслуживание.
+                </p>
               </div>
-          ) : ( // view === 'history'
-              <div>
-                   <h2 className="text-3xl font-bold mb-6">Заказы (текущая смена)</h2>
-                   <div className="space-y-4">
-                      {orderHistory.length > 0 ? (
-                          orderHistory.map(order => (
-                              <div key={order.id} className="bg-gray-800 rounded-lg">
-                                  <button onClick={() => setExpandedOrderId(expandedOrderId === order.id ? null : order.id)} className="w-full flex justify-between items-center p-4 text-left">
-                                      <div>
-                                          <p className="font-bold text-lg">{order.tableName} (Официант: {order.waiterName})</p>
-                                          <p className="text-sm text-gray-400">{new Date(order.completedAt).toLocaleString()}</p>
-                                      </div>
-                                      <div className="flex items-center">
-                                          <span className="text-xl font-bold mr-4">{order.total.toFixed(2)} руб.</span>
-                                          <svg xmlns="http://www.w3.org/2000/svg" className={`h-6 w-6 transition-transform ${expandedOrderId === order.id ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                          </svg>
-                                      </div>
-                                  </button>
-                                  {expandedOrderId === order.id && (
-                                      <div className="p-4 border-t border-gray-700">
-                                          <h4 className="font-semibold mb-2">Детали заказа:</h4>
-                                          <div className="space-y-1 mb-4">
-                                              {order.orderItems.map(item => (
-                                                  <div key={item.product.id} className="flex justify-between text-gray-300">
-                                                      <span>{item.product.name} ({item.quantity} шт.)</span>
-                                                      <span>{item.product.price * item.quantity} руб.</span>
-                                                  </div>
-                                              ))}
-                                          </div>
-                                          <div className="border-t border-gray-600 pt-2">
-                                              <div className="flex justify-between"><span>Подытог:</span><span>{order.subtotal} руб.</span></div>
-                                              {order.discount && (
-                                                  <div className="flex justify-between text-yellow-400">
-                                                      <span>Скидка:</span><span>- {order.discountAmount.toFixed(2)} руб.</span>
-                                                  </div>
-                                              )}
-                                              <div className="flex justify-between font-bold mt-1"><span>Итого:</span><span>{order.total.toFixed(2)} руб.</span></div>
-                                          </div>
-                                      </div>
-                                  )}
-                              </div>
-                          ))
-                      ) : (
-                          <div className="text-center py-16">
-                              <p className="text-gray-400 text-lg">История заказов за эту смену пуста.</p>
-                              <p className="text-gray-500">Завершенные заказы будут отображаться здесь.</p>
-                          </div>
-                      )}
-                   </div>
-              </div>
-          )}
-        </main>
-      </div>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
   );
 
+  // --- Manager App View (Mobile Bottom Bar + Tablet/Desktop Sidebar) ---
+  const renderManagerApp = () => (
+    <div className="min-h-screen flex flex-col md:flex-row bg-gray-900 text-gray-200 pb-20 md:pb-0">
+      <aside className="hidden md:flex md:w-64 bg-gray-900 border-r border-gray-800 p-4 flex-col">
+        <div className="mb-6">
+          <p className="text-xs text-purple-400 font-semibold uppercase tracking-wider">
+            {venueInfo.name}
+          </p>
+          <h1 className="text-2xl font-bold text-white mt-1">Менеджер</h1>
+          <p className="text-xs text-gray-400">
+            Смена: {shiftDuration} · {currentShiftRevenue.toFixed(0)} {currency}
+          </p>
+        </div>
+        <nav className="flex flex-col space-y-1.5">
+          <button
+            onClick={() => setView('waiters')}
+            className={`flex items-center p-3 rounded-xl transition-colors ${
+              view === 'waiters' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'
+            }`}
+          >
+            <UserGroupIcon className="h-5 w-5" />
+            <span className="ml-3">Официанты</span>
+          </button>
+          <button
+            onClick={() => setView('menu')}
+            className={`flex items-center p-3 rounded-xl transition-colors ${
+              view === 'menu' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'
+            }`}
+          >
+            <MenuIcon className="h-5 w-5" />
+            <span className="ml-3">Меню</span>
+          </button>
+          <button
+            onClick={() => setView('history')}
+            className={`flex items-center p-3 rounded-xl transition-colors ${
+              view === 'history' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'
+            }`}
+          >
+            <HistoryIcon className="h-5 w-5" />
+            <span className="ml-3">Заказы смены</span>
+          </button>
+          <button
+            onClick={() => setView('shift_history')}
+            className={`flex items-center p-3 rounded-xl transition-colors ${
+              view === 'shift_history' ? 'bg-purple-600 text-white' : 'hover:bg-gray-800'
+            }`}
+          >
+            <ClipboardListIcon className="h-5 w-5" />
+            <span className="ml-3">История смен</span>
+          </button>
+        </nav>
+        <div className="mt-auto space-y-2">
+          <button
+            onClick={handleSwitchUser}
+            className="w-full bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2.5 px-4 rounded-xl"
+          >
+            Сменить пользователя
+          </button>
+          <button
+            onClick={() => setEndShiftKeyModalOpen(true)}
+            className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-2.5 px-4 rounded-xl"
+          >
+            Завершить смену
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile top bar */}
+      <header className="md:hidden sticky top-0 z-20 bg-gray-800/95 backdrop-blur border-b border-gray-700 px-4 py-3 flex items-center justify-between">
+        <div>
+          <p className="text-xs text-purple-400 font-semibold">{venueInfo.name}</p>
+          <p className="font-bold text-white text-sm">
+            Выручка: {currentShiftRevenue.toFixed(0)} {currency} · {shiftDuration}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={handleSwitchUser}
+            className="text-xs bg-gray-700 px-2.5 py-1.5 rounded-lg"
+          >
+            Выход
+          </button>
+          <button
+            onClick={() => setEndShiftKeyModalOpen(true)}
+            className="text-xs bg-red-600 px-2.5 py-1.5 rounded-lg font-semibold"
+          >
+            Закрыть
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
+        {view === 'waiters' ? (
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-bold mb-6">
+              Активные официанты (за смену)
+            </h2>
+            {activeWaiters.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {activeWaiters.map((name) => (
+                  <div
+                    key={name}
+                    className="bg-gray-800 p-5 rounded-2xl border border-gray-700"
+                  >
+                    <h3 className="text-xl font-bold text-purple-400">{name}</h3>
+                    <p className="text-gray-300 mt-2">
+                      Завершено заказов:{' '}
+                      <span className="text-2xl font-bold text-white">
+                        {waiterStats[name] || 0}
+                      </span>
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-16">
+                <p className="text-gray-400 text-lg">Нет активных официантов в этой смене.</p>
+              </div>
+            )}
+          </div>
+        ) : view === 'menu' ? (
+          <div>
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+              <h2 className="text-2xl sm:text-3xl font-bold">Управление меню</h2>
+              <button
+                onClick={() => setAddMenuModal({ type: 'category' })}
+                className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl"
+              >
+                <PlusIcon className="w-5 h-5 mr-1.5" />
+                Добавить категорию
+              </button>
+            </div>
+            <div className="space-y-4">
+              {menu.map((category) => (
+                <div
+                  key={category.id}
+                  className="bg-gray-800 border border-gray-700 p-4 rounded-2xl"
+                >
+                  <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+                    <h3 className="text-xl font-semibold">{category.name}</h3>
+                    <div className="flex items-center space-x-3">
+                      {category.subcategories.length === 0 && (
+                        <button
+                          onClick={() =>
+                            setAddMenuModal({ type: 'product', parentId: category.id })
+                          }
+                          className="text-blue-400 hover:text-blue-300 text-sm"
+                        >
+                          + Продукт
+                        </button>
+                      )}
+                      {category.products.length === 0 && (
+                        <button
+                          onClick={() =>
+                            setAddMenuModal({ type: 'subcategory', parentId: category.id })
+                          }
+                          className="text-blue-400 hover:text-blue-300 text-sm"
+                        >
+                          + Подкатегория
+                        </button>
+                      )}
+                      <button
+                        onClick={() =>
+                          setDeleteConfirmation({
+                            type: 'category',
+                            id: category.id,
+                            name: category.name,
+                          })
+                        }
+                        className="text-red-500 hover:text-red-400"
+                      >
+                        <TrashIcon className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+                  {category.products.length > 0 && category.subcategories.length === 0 && (
+                    <div className="space-y-1.5 pl-3 mb-2">
+                      {category.products.map((prod) => (
+                        <div
+                          key={prod.id}
+                          className="flex justify-between items-center text-gray-300 py-1"
+                        >
+                          <span>{prod.name}</span>
+                          <div className="flex items-center">
+                            <span>
+                              {prod.price} {currency}
+                            </span>
+                            <button
+                              onClick={() =>
+                                setDeleteConfirmation({
+                                  type: 'product',
+                                  id: prod.id,
+                                  name: prod.name,
+                                })
+                              }
+                              className="text-red-500 hover:text-red-400 ml-3"
+                            >
+                              <TrashIcon className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {category.subcategories.length > 0 && (
+                    <div className="space-y-3 pt-2 pl-4 border-l-2 border-gray-700">
+                      {category.subcategories.map((sub) => (
+                        <div key={sub.id}>
+                          <div className="flex justify-between items-center mb-2">
+                            <h4 className="text-lg font-medium text-gray-300">{sub.name}</h4>
+                            <div className="flex items-center space-x-2">
+                              <button
+                                onClick={() =>
+                                  setAddMenuModal({ type: 'product', parentId: sub.id })
+                                }
+                                className="text-blue-400 hover:text-blue-300 text-sm"
+                              >
+                                + Продукт
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setDeleteConfirmation({
+                                    type: 'subcategory',
+                                    id: sub.id,
+                                    name: sub.name,
+                                  })
+                                }
+                                className="text-red-500 hover:text-red-400"
+                              >
+                                <TrashIcon className="w-5 h-5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="space-y-1.5 pl-3">
+                            {sub.products.map((prod) => (
+                              <div
+                                key={prod.id}
+                                className="flex justify-between items-center text-gray-300 py-1"
+                              >
+                                <span>{prod.name}</span>
+                                <div className="flex items-center">
+                                  <span>
+                                    {prod.price} {currency}
+                                  </span>
+                                  <button
+                                    onClick={() =>
+                                      setDeleteConfirmation({
+                                        type: 'product',
+                                        id: prod.id,
+                                        name: prod.name,
+                                      })
+                                    }
+                                    className="text-red-500 hover:text-red-400 ml-3"
+                                  >
+                                    <TrashIcon className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : view === 'shift_history' ? (
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-bold mb-6">История смен</h2>
+            <div className="space-y-4">
+              {shiftHistory.length > 0 ? (
+                shiftHistory.map((shift) => (
+                  <div
+                    key={shift.id}
+                    className="bg-gray-800 border border-gray-700 rounded-2xl"
+                  >
+                    <div className="w-full flex justify-between items-center p-4 text-left">
+                      <div>
+                        <p className="font-bold text-base sm:text-lg">
+                          Смена от {new Date(shift.startTime).toLocaleString()}
+                        </p>
+                        <p className="text-sm text-gray-400">
+                          Длительность: {shift.duration} · Выручка:{' '}
+                          {shift.totalRevenue.toFixed(2)} {currency}
+                        </p>
+                      </div>
+                      <div className="flex items-center space-x-3">
+                        <button
+                          onClick={() =>
+                            setDeleteConfirmation({
+                              type: 'shift',
+                              id: shift.id,
+                              name: `смену от ${new Date(shift.startTime).toLocaleString()}`,
+                            })
+                          }
+                          className="text-red-500 hover:text-red-400"
+                        >
+                          <TrashIcon className="w-5 h-5" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            setExpandedShiftId(
+                              expandedShiftId === shift.id ? null : shift.id
+                            )
+                          }
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            className={`h-6 w-6 transition-transform ${
+                              expandedShiftId === shift.id ? 'rotate-180' : ''
+                            }`}
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth={2}
+                              d="M19 9l-7 7-7-7"
+                            />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                    {expandedShiftId === shift.id && (
+                      <div className="p-4 border-t border-gray-700">
+                        <h4 className="font-semibold mb-2">Заказы за смену:</h4>
+                        {shift.orders.length > 0 ? (
+                          shift.orders.map((order) => (
+                            <div
+                              key={order.id}
+                              className="bg-gray-700 p-3 rounded-xl mb-2 flex justify-between"
+                            >
+                              <div>
+                                <p className="font-bold">
+                                  {order.tableName} ({order.waiterName})
+                                </p>
+                                <p className="text-xs text-gray-400">
+                                  {new Date(order.completedAt).toLocaleTimeString()} ·{' '}
+                                  {order.paymentMethod === 'card' ? 'Карта' : 'Наличные'}
+                                </p>
+                              </div>
+                              <p className="font-bold">
+                                {order.total.toFixed(2)} {currency}
+                              </p>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="text-gray-400">Заказов за эту смену не было.</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <div className="text-center py-16">
+                  <p className="text-gray-400 text-lg">История смен пуста.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div>
+            <h2 className="text-2xl sm:text-3xl font-bold mb-6">Заказы (текущая смена)</h2>
+            <div className="space-y-4">
+              {orderHistory.length > 0 ? (
+                orderHistory.map((order) => (
+                  <div
+                    key={order.id}
+                    className="bg-gray-800 border border-gray-700 rounded-2xl"
+                  >
+                    <button
+                      onClick={() =>
+                        setExpandedOrderId(expandedOrderId === order.id ? null : order.id)
+                      }
+                      className="w-full flex justify-between items-center p-4 text-left"
+                    >
+                      <div>
+                        <p className="font-bold text-base sm:text-lg">
+                          {order.tableName} ({order.waiterName})
+                        </p>
+                        <p className="text-xs text-gray-400">
+                          {new Date(order.completedAt).toLocaleString()} ·{' '}
+                          {order.paymentMethod === 'card' ? 'Карта' : 'Наличные'}
+                        </p>
+                      </div>
+                      <div className="flex items-center">
+                        <span className="text-lg sm:text-xl font-bold mr-3">
+                          {order.total.toFixed(2)} {currency}
+                        </span>
+                      </div>
+                    </button>
+                    {expandedOrderId === order.id && (
+                      <div className="p-4 border-t border-gray-700">
+                        <div className="space-y-1 mb-3">
+                          {order.orderItems.map((item) => (
+                            <div
+                              key={item.product.id}
+                              className="flex justify-between text-gray-300 text-sm"
+                            >
+                              <span>
+                                {item.product.name} ({item.quantity} шт.)
+                              </span>
+                              <span>
+                                {item.product.price * item.quantity} {currency}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="border-t border-gray-600 pt-2 text-sm">
+                          <div className="flex justify-between">
+                            <span>Подытог:</span>
+                            <span>
+                              {order.subtotal} {currency}
+                            </span>
+                          </div>
+                          {order.discount && (
+                            <div className="flex justify-between text-yellow-400">
+                              <span>Скидка:</span>
+                              <span>
+                                − {order.discountAmount.toFixed(2)} {currency}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between font-bold mt-1 text-base">
+                            <span>Итого:</span>
+                            <span>
+                              {order.total.toFixed(2)} {currency}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <div className="text-center py-16">
+                  <p className="text-gray-400 text-lg">История заказов за эту смену пуста.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-gray-800 border-t border-gray-700 grid grid-cols-4 text-xs">
+        <button
+          onClick={() => setView('waiters')}
+          className={`flex flex-col items-center py-2.5 ${
+            view === 'waiters' ? 'text-purple-400' : 'text-gray-400'
+          }`}
+        >
+          <UserGroupIcon className="w-5 h-5 mb-0.5" />
+          Официанты
+        </button>
+        <button
+          onClick={() => setView('menu')}
+          className={`flex flex-col items-center py-2.5 ${
+            view === 'menu' ? 'text-purple-400' : 'text-gray-400'
+          }`}
+        >
+          <MenuIcon className="w-5 h-5 mb-0.5" />
+          Меню
+        </button>
+        <button
+          onClick={() => setView('history')}
+          className={`flex flex-col items-center py-2.5 ${
+            view === 'history' ? 'text-purple-400' : 'text-gray-400'
+          }`}
+        >
+          <HistoryIcon className="w-5 h-5 mb-0.5" />
+          Заказы
+        </button>
+        <button
+          onClick={() => setView('shift_history')}
+          className={`flex flex-col items-center py-2.5 ${
+            view === 'shift_history' ? 'text-purple-400' : 'text-gray-400'
+          }`}
+        >
+          <ClipboardListIcon className="w-5 h-5 mb-0.5" />
+          Смены
+        </button>
+      </nav>
+    </div>
+  );
+
+  // --- Pre-Shift / Role Selection ---
   let roleSelectionContent;
   switch (preShiftView) {
     case 'waiter_login':
       roleSelectionContent = (
         <div className="w-full max-w-md p-4">
-          <h1 className="text-4xl font-bold text-white mb-4 text-center">Вход для официанта</h1>
-          <form className="w-full" onSubmit={(e) => {
-            e.preventDefault();
-            const name = (e.currentTarget.elements.namedItem('waiterName') as HTMLInputElement).value;
-            handleWaiterLogin(name);
-          }}>
-            <input type="text" name="waiterName" placeholder="Например, 'Алексей'" className="w-full bg-gray-700 border border-gray-600 rounded-md p-3 text-white mb-4 text-lg" required autoFocus />
-            <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-lg text-lg">Войти</button>
+          <h1 className="text-3xl font-bold text-white mb-4 text-center">Вход для официанта</h1>
+          <form
+            className="w-full"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = (
+                e.currentTarget.elements.namedItem('waiterName') as HTMLInputElement
+              ).value;
+              handleWaiterLogin(name);
+            }}
+          >
+            <input
+              type="text"
+              name="waiterName"
+              placeholder="Например, 'Алексей'"
+              className="w-full bg-gray-700 border border-gray-600 rounded-xl p-3 text-white mb-4 text-lg"
+              required
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl text-lg"
+            >
+              Войти
+            </button>
           </form>
-          <button onClick={() => setPreShiftView('role_selection')} className="mt-6 text-gray-400 hover:text-white w-full text-center">Назад к выбору роли</button>
+          <button
+            onClick={() => setPreShiftView('role_selection')}
+            className="mt-6 text-gray-400 hover:text-white w-full text-center"
+          >
+            Назад к выбору роли
+          </button>
         </div>
       );
       break;
     case 'manager_login':
       roleSelectionContent = (
-          <div className="w-full max-w-md p-4">
-              <h1 className="text-4xl font-bold text-white mb-4 text-center">Вход для менеджера</h1>
-              <form className="w-full" onSubmit={(e) => {
-                  e.preventDefault();
-                  const key = (e.currentTarget.elements.namedItem('managerKey') as HTMLInputElement).value;
-                  handleManagerLogin(key);
-              }}>
-                  <p className="text-gray-400 mb-4 text-center">Введите ваш ключ доступа.</p>
-                  <input
-                    type="password"
-                    name="managerKey"
-                    placeholder="Ключ доступа"
-                    className="w-full bg-gray-700 border border-gray-600 rounded-md p-3 text-white mb-2 text-lg"
-                    required
-                    autoFocus
-                  />
-                  {managerKeyError && <p className="text-red-500 text-sm mb-4">{managerKeyError}</p>}
-                  <button type="submit" className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-4 rounded-lg mt-2 text-lg">Войти</button>
-              </form>
-              <button onClick={() => setPreShiftView('role_selection')} className="mt-6 text-gray-400 hover:text-white w-full text-center">Назад к выбору роли</button>
-          </div>
+        <div className="w-full max-w-md p-4">
+          <h1 className="text-3xl font-bold text-white mb-4 text-center">Вход для менеджера</h1>
+          <form
+            className="w-full"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const key = (
+                e.currentTarget.elements.namedItem('managerKey') as HTMLInputElement
+              ).value;
+              handleManagerLogin(key);
+            }}
+          >
+            <p className="text-gray-400 mb-4 text-center">Введите ключ доступа заведения.</p>
+            <input
+              type="password"
+              name="managerKey"
+              placeholder="Ключ доступа"
+              className="w-full bg-gray-700 border border-gray-600 rounded-xl p-3 text-white mb-2 text-lg"
+              required
+              autoFocus
+            />
+            {managerKeyError && (
+              <p className="text-red-500 text-sm mb-4">{managerKeyError}</p>
+            )}
+            <button
+              type="submit"
+              className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-4 rounded-xl mt-2 text-lg"
+            >
+              Войти
+            </button>
+          </form>
+          <button
+            onClick={() => setPreShiftView('role_selection')}
+            className="mt-6 text-gray-400 hover:text-white w-full text-center"
+          >
+            Назад к выбору роли
+          </button>
+        </div>
       );
       break;
-    case 'role_selection':
     default:
       roleSelectionContent = (
-        <div className="text-center">
-          <img src={logo} alt="Логотип" className="w-24 h-24 mb-6 mx-auto" />
-          <h1 className="text-5xl font-bold text-white mb-4">Выберите роль</h1>
-          <p className="text-xl text-gray-400 mb-8">Кто вы?</p>
-          <div className="flex space-x-4">
-            <button onClick={() => setPreShiftView('waiter_login')} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-lg text-lg transition-transform transform hover:scale-105">
+        <div className="text-center p-4">
+          <img src={logo} alt="Логотип" className="w-20 h-20 mb-4 mx-auto rounded-xl" />
+          <p className="text-sm font-semibold text-blue-400 uppercase tracking-wider mb-1">
+            {venueInfo.name}
+          </p>
+          <h1 className="text-3xl sm:text-5xl font-bold text-white mb-3">Выберите роль</h1>
+          <p className="text-lg text-gray-400 mb-8">Кто вы?</p>
+          <div className="flex flex-col sm:flex-row justify-center gap-4">
+            <button
+              onClick={() => setPreShiftView('waiter_login')}
+              className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-8 rounded-xl text-lg"
+            >
               Официант
             </button>
-            <button onClick={() => setPreShiftView('manager_login')} className="bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-8 rounded-lg text-lg transition-transform transform hover:scale-105">
+            <button
+              onClick={() => setPreShiftView('manager_login')}
+              className="bg-purple-600 hover:bg-purple-700 text-white font-bold py-3.5 px-8 rounded-xl text-lg"
+            >
               Менеджер
             </button>
           </div>
         </div>
       );
-      break;
   }
-  
+
   return (
     <>
       {!shiftActive ? (
-        <div className="min-h-screen flex flex-col justify-center items-center bg-gray-900">
-          <HistoryIcon className="w-20 h-20 text-gray-500 mb-6"/>
-          <h1 className="text-5xl font-bold text-white mb-4">Смена неактивна</h1>
-          <p className="text-xl text-gray-400 mb-8">Нажмите, чтобы начать новый рабочий день.</p>
-          <button onClick={() => setStartShiftModalOpen(true)} className="bg-green-600 hover:bg-green-700 text-white font-bold py-4 px-10 rounded-lg text-2xl transition-transform transform hover:scale-105">
+        <div className="min-h-screen flex flex-col justify-center items-center bg-gray-900 p-4 text-center">
+          <p className="text-sm font-semibold text-blue-400 uppercase tracking-wider mb-2">
+            {venueInfo.name}
+          </p>
+          <HistoryIcon className="w-16 h-16 text-gray-500 mb-4" />
+          <h1 className="text-3xl sm:text-5xl font-bold text-white mb-3">Смена неактивна</h1>
+          <p className="text-base sm:text-xl text-gray-400 mb-8">
+            Нажмите, чтобы начать новый рабочий день.
+          </p>
+          <button
+            onClick={() => setStartShiftModalOpen(true)}
+            className="bg-green-600 hover:bg-green-700 text-white font-bold py-4 px-10 rounded-xl text-xl sm:text-2xl"
+          >
             Начать смену
+          </button>
+          <button
+            onClick={() => selectVenue(null)}
+            className="mt-8 text-sm text-gray-400 hover:text-white"
+          >
+            ← Сменить заведение
           </button>
         </div>
       ) : currentUserRole ? (
-        currentUserRole === 'waiter' ? WaiterApp() : ManagerApp()
+        currentUserRole === 'waiter' ? renderWaiterApp() : renderManagerApp()
       ) : (
         <div className="min-h-screen flex flex-col items-center bg-gray-900">
-          <header className="w-full p-4 bg-gray-800 shadow-lg flex justify-between items-center sticky top-0 z-10">
+          <header className="w-full p-4 bg-gray-800 shadow-lg flex flex-wrap justify-between items-center gap-3 sticky top-0 z-10">
             <div className="text-left">
-              <h2 className="text-xl font-bold text-green-400">Смена активна</h2>
-              <p className="text-gray-400 text-sm">Длительность:</p>
+              <h2 className="text-lg font-bold text-green-400">
+                {venueInfo.name} · Смена активна
+              </h2>
+              <button
+                onClick={() => selectVenue(null)}
+                className="text-xs text-gray-400 hover:text-white"
+              >
+                Сменить заведение
+              </button>
             </div>
-            <div className="text-3xl font-mono bg-gray-900 text-white p-3 rounded-md shadow-inner">{shiftDuration}</div>
-            <button onClick={() => setEndShiftKeyModalOpen(true)} className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg">
+            <div className="text-2xl sm:text-3xl font-mono bg-gray-900 text-white px-3 py-1.5 rounded-lg">
+              {shiftDuration}
+            </div>
+            <button
+              onClick={() => setEndShiftKeyModalOpen(true)}
+              className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-xl text-sm"
+            >
               Завершить смену
             </button>
           </header>
@@ -797,146 +1671,343 @@ export default function App() {
         </div>
       )}
 
-      {/* --- Модальные окна --- */}
-      <Modal title="Начать новую смену?" isOpen={startShiftModalOpen} onClose={() => setStartShiftModalOpen(false)}>
-        <p className="mb-6">Вся статистика и активные столы будут сброшены. Вы уверены?</p>
-        <div className="flex justify-end space-x-4">
-            <button onClick={() => setStartShiftModalOpen(false)} className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg">Отмена</button>
-            <button onClick={handleConfirmStartShift} className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg">Начать смену</button>
+      {/* --- Modals --- */}
+      <Modal
+        title="Начать новую смену?"
+        isOpen={startShiftModalOpen}
+        onClose={() => setStartShiftModalOpen(false)}
+      >
+        <p className="mb-6">Вся статистика текущей смены и активные столы будут сброшены.</p>
+        <div className="flex justify-end space-x-3">
+          <button
+            onClick={() => setStartShiftModalOpen(false)}
+            className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Отмена
+          </button>
+          <button
+            onClick={handleConfirmStartShift}
+            className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Начать смену
+          </button>
         </div>
       </Modal>
 
-      <Modal title="Завершение смены" isOpen={endShiftKeyModalOpen} onClose={() => { setEndShiftKeyModalOpen(false); setManagerKeyError(null); }}>
-          <form onSubmit={(e) => {
+      <Modal
+        title="Завершение смены"
+        isOpen={endShiftKeyModalOpen}
+        onClose={() => {
+          setEndShiftKeyModalOpen(false);
+          setManagerKeyError(null);
+        }}
+      >
+        <form
+          onSubmit={(e) => {
             e.preventDefault();
-            const key = (e.currentTarget.elements.namedItem('managerKey') as HTMLInputElement).value;
+            const key = (
+              e.currentTarget.elements.namedItem('managerKey') as HTMLInputElement
+            ).value;
             handleConfirmEndShift(key);
-          }}>
-            <p className="text-gray-300 mb-4">Для завершения смены введите ключ менеджера.</p>
-            <input
-              type="password"
-              name="managerKey"
-              placeholder="Ключ доступа"
-              className="w-full bg-gray-700 border border-gray-600 rounded-md p-3 text-white mb-2 text-lg"
-              required
-              autoFocus
-            />
-            {managerKeyError && <p className="text-red-500 text-sm mb-4">{managerKeyError}</p>}
-            <div className="flex justify-end space-x-4 mt-4">
-              <button type="button" onClick={() => { setEndShiftKeyModalOpen(false); setManagerKeyError(null); }} className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg">Отмена</button>
-              <button type="submit" className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg">Завершить</button>
-            </div>
-          </form>
-      </Modal>
-
-      <Modal title="Добавить новый стол" isOpen={addTableModalOpen} onClose={() => setAddTableModalOpen(false)}>
-        <form onSubmit={(e) => {
-            e.preventDefault();
-            const name = (e.currentTarget.elements.namedItem('tableName') as HTMLInputElement).value;
-            if (name) handleAddTable(name);
-        }}>
-            <input type="text" name="tableName" placeholder="Название стола, например, 'Стол 5'" className="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-white mb-4" required autoFocus/>
-            <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg">Добавить</button>
-        </form>
-      </Modal>
-
-       <Modal title="Добавить товар в заказ" isOpen={addItemModalOpen} onClose={() => setAddItemModalOpen(false)}>
-          <div className="max-h-96 overflow-y-auto">
-            {menu.map(category => (
-                <div key={category.id} className="mb-4">
-                    <h3 className="text-lg font-semibold text-gray-300 border-b border-gray-700 pb-1 mb-2">{category.name}</h3>
-                    <div className="space-y-1 mt-1 pl-2 mb-2">
-                        {category.products.map(product => (
-                            <button key={product.id} onClick={() => handleAddItemToOrder(product)} className="w-full text-left flex justify-between p-2 rounded-md hover:bg-blue-600 transition-colors">
-                                <span>{product.name}</span>
-                                <span>{product.price} руб.</span>
-                            </button>
-                        ))}
-                    </div>
-                    {category.subcategories.map(sub => (
-                        <div key={sub.id} className="pl-2 mb-2">
-                             <h4 className="text-md font-medium text-gray-400">{sub.name}</h4>
-                             <div className="space-y-1 mt-1">
-                                {sub.products.map(product => (
-                                    <button key={product.id} onClick={() => handleAddItemToOrder(product)} className="w-full text-left flex justify-between p-2 rounded-md hover:bg-blue-600 transition-colors">
-                                        <span>{product.name}</span>
-                                        <span>{product.price} руб.</span>
-                                    </button>
-                                ))}
-                             </div>
-                        </div>
-                    ))}
-                </div>
-            ))}
-          </div>
-       </Modal>
-       
-       {/* ИЗМЕНЕННОЕ МОДАЛЬНОЕ ОКНО */}
-       <Modal 
-          title="Применить скидку" 
-          isOpen={discountModalOpen} 
-          onClose={() => { 
-            setDiscountModalOpen(false); 
-            setDiscountError(null); // Очищаем ошибку при закрытии
           }}
         >
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            const type = (e.currentTarget.elements.namedItem('discountType') as HTMLSelectElement).value as DiscountType;
-            const value = parseFloat((e.currentTarget.elements.namedItem('discountValue') as HTMLInputElement).value);
-            if (!isNaN(value) && value > 0) handleApplyDiscount(type, value);
-          }}>
-            <select name="discountType" className="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-white mb-4">
-              <option value="percentage">Процент (%)</option>
-              <option value="fixed">Фиксированная (руб.)</option>
-            </select>
-            <input type="number" name="discountValue" placeholder="Значение скидки" min="0" step="any" className="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-white mb-4" required autoFocus />
-            
-            {/* Отображение ошибки */}
-            {discountError && <p className="text-red-500 text-sm mb-4">{discountError}</p>}
-            
-            <button type="submit" className="w-full bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2 px-4 rounded-lg">Применить</button>
-          </form>
-       </Modal>
-       
-       <Modal title="Подтверждение" isOpen={completeOrderModalOpen} onClose={() => setCompleteOrderModalOpen(false)}>
-            <p className="mb-6">Вы уверены, что хотите завершить и закрыть заказ для стола "{currentSelectedTable?.name}"?</p>
-            <div className="flex justify-end space-x-4">
-                <button onClick={() => setCompleteOrderModalOpen(false)} className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg">Отмена</button>
-                <button onClick={handleCompleteOrder} className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg">Подтвердить</button>
-            </div>
-       </Modal>
-
-       <Modal 
-        title={addMenuModal?.type === 'category' ? 'Новая категория' : addMenuModal?.type === 'subcategory' ? 'Новая подкатегория' : 'Новый продукт'}
-        isOpen={!!addMenuModal} 
-        onClose={() => setAddMenuModal(null)}>
-        <form onSubmit={(e) => {
-            e.preventDefault();
-            const name = (e.currentTarget.elements.namedItem('itemName') as HTMLInputElement).value;
-            const priceEl = e.currentTarget.elements.namedItem('itemPrice') as HTMLInputElement;
-            const price = priceEl ? parseFloat(priceEl.value) : undefined;
-            if (name) handleAddMenuItem(name, price);
-        }}>
-            <input type="text" name="itemName" placeholder="Название" className="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-white mb-4" required autoFocus/>
-            {addMenuModal?.type === 'product' && (
-                <input type="number" name="itemPrice" placeholder="Цена" min="0" step="any" className="w-full bg-gray-700 border border-gray-600 rounded-md p-2 text-white mb-4" required />
-            )}
-            <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg">Добавить</button>
+          <p className="text-gray-300 mb-4">Для завершения смены введите ключ менеджера.</p>
+          <input
+            type="password"
+            name="managerKey"
+            placeholder="Ключ доступа"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-3 text-white mb-2 text-lg"
+            required
+            autoFocus
+          />
+          {managerKeyError && <p className="text-red-500 text-sm mb-4">{managerKeyError}</p>}
+          <div className="flex justify-end space-x-3 mt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setEndShiftKeyModalOpen(false);
+                setManagerKeyError(null);
+              }}
+              className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg"
+            >
+              Завершить
+            </button>
+          </div>
         </form>
       </Modal>
 
-      <Modal 
-        title="Подтвердите удаление" 
-        isOpen={!!deleteConfirmation} 
+      <Modal
+        title="Добавить новый стол"
+        isOpen={addTableModalOpen}
+        onClose={() => setAddTableModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const name = (
+              e.currentTarget.elements.namedItem('tableName') as HTMLInputElement
+            ).value;
+            if (name) handleAddTable(name);
+          }}
+        >
+          <input
+            type="text"
+            name="tableName"
+            placeholder="Название стола, например, 'Стол 5'"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white mb-4"
+            required
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-lg"
+          >
+            Добавить
+          </button>
+        </form>
+      </Modal>
+
+      <Modal
+        title="Добавить товар в заказ"
+        isOpen={addItemModalOpen}
+        onClose={() => setAddItemModalOpen(false)}
+      >
+        <input
+          type="text"
+          value={menuSearch}
+          onChange={(e) => setMenuSearch(e.target.value)}
+          placeholder="Поиск по меню..."
+          className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white mb-3 text-sm"
+        />
+        <div className="max-h-80 overflow-y-auto space-y-3">
+          {filteredMenu.length === 0 ? (
+            <p className="text-gray-400 text-sm text-center py-6">Ничего не найдено</p>
+          ) : (
+            filteredMenu.map((category) => (
+              <div key={category.id}>
+                <h3 className="text-base font-semibold text-gray-300 border-b border-gray-700 pb-1 mb-2">
+                  {category.name}
+                </h3>
+                <div className="space-y-1 pl-1 mb-2">
+                  {category.products.map((product) => (
+                    <button
+                      key={product.id}
+                      onClick={() => handleAddItemToOrder(product)}
+                      className="w-full text-left flex justify-between p-2.5 rounded-lg hover:bg-blue-600 transition-colors"
+                    >
+                      <span>{product.name}</span>
+                      <span>
+                        {product.price} {currency}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {category.subcategories.map((sub) => (
+                  <div key={sub.id} className="pl-2 mb-2">
+                    <h4 className="text-sm font-medium text-gray-400">{sub.name}</h4>
+                    <div className="space-y-1 mt-1">
+                      {sub.products.map((product) => (
+                        <button
+                          key={product.id}
+                          onClick={() => handleAddItemToOrder(product)}
+                          className="w-full text-left flex justify-between p-2.5 rounded-lg hover:bg-blue-600 transition-colors"
+                        >
+                          <span>{product.name}</span>
+                          <span>
+                            {product.price} {currency}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        title="Применить скидку"
+        isOpen={discountModalOpen}
+        onClose={() => {
+          setDiscountModalOpen(false);
+          setDiscountError(null);
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const type = (
+              e.currentTarget.elements.namedItem('discountType') as HTMLSelectElement
+            ).value as DiscountType;
+            const value = parseFloat(
+              (e.currentTarget.elements.namedItem('discountValue') as HTMLInputElement).value
+            );
+            if (!isNaN(value) && value > 0) handleApplyDiscount(type, value);
+          }}
+        >
+          <select
+            name="discountType"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white mb-4"
+          >
+            <option value="percentage">Процент (%)</option>
+            <option value="fixed">Фиксированная ({currency})</option>
+          </select>
+          <input
+            type="number"
+            name="discountValue"
+            placeholder="Значение скидки"
+            min="0"
+            step="any"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white mb-4"
+            required
+            autoFocus
+          />
+          {discountError && <p className="text-red-500 text-sm mb-4">{discountError}</p>}
+          <button
+            type="submit"
+            className="w-full bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2.5 px-4 rounded-lg"
+          >
+            Применить
+          </button>
+        </form>
+      </Modal>
+
+      <Modal
+        title="Закрытие заказа"
+        isOpen={completeOrderModalOpen}
+        onClose={() => setCompleteOrderModalOpen(false)}
+      >
+        <p className="mb-4">
+          Завершить заказ для стола «{currentSelectedTable?.name}» на сумму{' '}
+          <strong>
+            {tableTotal.total.toFixed(2)} {currency}
+          </strong>
+          ?
+        </p>
+        <div className="mb-6">
+          <p className="text-xs text-gray-400 mb-2">Способ оплаты</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPaymentMethod('cash')}
+              className={`py-2.5 rounded-xl font-semibold border ${
+                paymentMethod === 'cash'
+                  ? 'bg-green-600/20 border-green-500 text-green-300'
+                  : 'bg-gray-700 border-gray-600 text-gray-300'
+              }`}
+            >
+              Наличные
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaymentMethod('card')}
+              className={`py-2.5 rounded-xl font-semibold border ${
+                paymentMethod === 'card'
+                  ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                  : 'bg-gray-700 border-gray-600 text-gray-300'
+              }`}
+            >
+              Карта
+            </button>
+          </div>
+        </div>
+        <div className="flex justify-end space-x-3">
+          <button
+            onClick={() => setCompleteOrderModalOpen(false)}
+            className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Отмена
+          </button>
+          <button
+            onClick={handleCompleteOrder}
+            className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Подтвердить
+          </button>
+        </div>
+      </Modal>
+
+      <Modal
+        title={
+          addMenuModal?.type === 'category'
+            ? 'Новая категория'
+            : addMenuModal?.type === 'subcategory'
+            ? 'Новая подкатегория'
+            : 'Новый продукт'
+        }
+        isOpen={!!addMenuModal}
+        onClose={() => setAddMenuModal(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const name = (
+              e.currentTarget.elements.namedItem('itemName') as HTMLInputElement
+            ).value;
+            const priceEl = e.currentTarget.elements.namedItem(
+              'itemPrice'
+            ) as HTMLInputElement;
+            const price = priceEl ? parseFloat(priceEl.value) : undefined;
+            if (name) handleAddMenuItem(name, price);
+          }}
+        >
+          <input
+            type="text"
+            name="itemName"
+            placeholder="Название"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white mb-4"
+            required
+            autoFocus
+          />
+          {addMenuModal?.type === 'product' && (
+            <input
+              type="number"
+              name="itemPrice"
+              placeholder={`Цена (${currency})`}
+              min="0"
+              step="any"
+              className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2.5 text-white mb-4"
+              required
+            />
+          )}
+          <button
+            type="submit"
+            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-lg"
+          >
+            Добавить
+          </button>
+        </form>
+      </Modal>
+
+      <Modal
+        title="Подтвердите удаление"
+        isOpen={!!deleteConfirmation}
         onClose={() => setDeleteConfirmation(null)}
       >
         <p className="mb-6">
-          Вы уверены, что хотите удалить "{deleteConfirmation?.name}"? Это действие необратимо.
+          Вы уверены, что хотите удалить «{deleteConfirmation?.name}»? Это действие необратимо.
         </p>
-        <div className="flex justify-end space-x-4">
-          <button onClick={() => setDeleteConfirmation(null)} className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg">Отмена</button>
-          <button onClick={handleConfirmDelete} className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg">Удалить</button>
+        <div className="flex justify-end space-x-3">
+          <button
+            onClick={() => setDeleteConfirmation(null)}
+            className="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Отмена
+          </button>
+          <button
+            onClick={handleConfirmDelete}
+            className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg"
+          >
+            Удалить
+          </button>
         </div>
       </Modal>
     </>

@@ -3,73 +3,14 @@ const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
 const path = require('path');
-const fs = require('fs');
-const admin = require('firebase-admin');
 const jwt = require('jsonwebtoken');
+const { createDatabase, DEFAULT_MENU } = require('./db');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'waiter-pos-dev-secret-change-in-production';
+const SUPER_ADMIN_KEY = process.env.SUPER_ADMIN_KEY || 'admin-master-key';
+const DEMO_MANAGER_KEY = process.env.DEMO_MANAGER_KEY || 'demo-manager';
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const PORT = process.env.PORT || 5000;
-const DEMO_MANAGER_KEY = process.env.DEMO_MANAGER_KEY || 'demo-manager';
-
-const DEFAULT_MENU = [
-  {
-    id: 'cat1',
-    name: 'Напитки',
-    products: [],
-    subcategories: [
-      {
-        id: 'sub1',
-        name: 'Горячие',
-        products: [
-          { id: 'prod1', name: 'Кофе', price: 150 },
-          { id: 'prod2', name: 'Чай', price: 100 },
-        ],
-      },
-      {
-        id: 'sub2',
-        name: 'Холодные',
-        products: [
-          { id: 'prod3', name: 'Лимонад', price: 120 },
-          { id: 'prod4', name: 'Сок', price: 110 },
-        ],
-      },
-    ],
-  },
-  {
-    id: 'cat2',
-    name: 'Основные блюда',
-    products: [],
-    subcategories: [
-      {
-        id: 'sub3',
-        name: 'Супы',
-        products: [{ id: 'prod5', name: 'Борщ', price: 250 }],
-      },
-      {
-        id: 'sub4',
-        name: 'Горячее',
-        products: [
-          { id: 'prod6', name: 'Стейк', price: 700 },
-          { id: 'prod7', name: 'Паста', price: 450 },
-        ],
-      },
-    ],
-  },
-  {
-    id: 'cat3',
-    name: 'Кальян',
-    subcategories: [],
-    products: [
-      { id: 'prod8', name: 'Классический', price: 800 },
-      { id: 'prod9', name: 'На грейпфруте', price: 1200 },
-    ],
-  },
-];
-
-function cloneDefaultMenu() {
-  return JSON.parse(JSON.stringify(DEFAULT_MENU));
-}
 
 function calculateTotal(orderItems, discount) {
   const subtotal = orderItems.reduce(
@@ -86,129 +27,132 @@ function calculateTotal(orderItems, discount) {
   return { subtotal, total, discountAmount };
 }
 
-function initFirebase() {
-  if (process.env.USE_MEMORY_STORE === 'true') {
-    return null;
-  }
-
-  let serviceAccount = null;
-
-  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
-    try {
-      serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
-    } catch (error) {
-      console.error('Invalid FIREBASE_SERVICE_ACCOUNT JSON:', error.message);
-      return null;
-    }
-  } else {
-    const candidates = [
-      path.join(__dirname, 'serviceAccountKey.json'),
-      path.join(__dirname, '..', 'serviceAccountKey.json'),
-    ];
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) {
-        serviceAccount = require(candidate);
-        break;
-      }
-    }
-  }
-
-  if (!serviceAccount) {
-    return null;
-  }
-
-  if (!admin.apps.length) {
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount),
-    });
-  }
-  return admin.firestore();
+function summarizeVenue(venue) {
+  const totalRevenue = venue.state.shiftHistory.reduce(
+    (acc, s) => acc + (s.totalRevenue || 0),
+    0
+  );
+  const currentShiftRevenue = venue.state.orderHistory.reduce(
+    (acc, o) => acc + (o.total || 0),
+    0
+  );
+  return {
+    slug: venue.slug,
+    name: venue.name,
+    currency: venue.currency,
+    status: venue.status,
+    plan: venue.plan,
+    expiresAt: venue.expiresAt,
+    isExpired: venue.expiresAt < Date.now(),
+    createdAt: venue.createdAt,
+    stats: {
+      shiftActive: venue.state.shiftActive,
+      activeTables: venue.state.tables.length,
+      activeWaiters: venue.state.activeWaiters.length,
+      completedShifts: venue.state.shiftHistory.length,
+      totalRevenue: totalRevenue + currentShiftRevenue,
+    },
+  };
 }
 
 function createServerApp(options = {}) {
-  const db = options.db !== undefined ? options.db : initFirebase();
-  const isMemoryMode = !db;
-  const menuRef = db ? db.collection('appState').doc('menu') : null;
-  const managerKey = options.demoManagerKey || DEMO_MANAGER_KEY;
+  const store = options.store || createDatabase(options.dbPath);
+  const superAdminKey = options.superAdminKey || SUPER_ADMIN_KEY;
+  const demoManagerKey = options.demoManagerKey || DEMO_MANAGER_KEY;
+
+  if (options.seedDemo !== false) {
+    store.seedDemoIfEmpty(demoManagerKey);
+  }
 
   const app = express();
   const server = http.createServer(app);
   const io = new Server(server, {
     cors: {
       origin: CORS_ORIGIN,
-      methods: ['GET', 'POST', 'PUT', 'DELETE'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     },
   });
-
-  const state = {
-    shiftActive: false,
-    shiftStartTime: null,
-    shiftHistory: [],
-    activeWaiters: [],
-    tables: [],
-    menu: isMemoryMode ? cloneDefaultMenu() : [],
-    orderHistory: [],
-  };
-
-  const persistMenu = async () => {
-    if (menuRef) {
-      await menuRef.set({ menuData: state.menu });
-    }
-  };
-
-  const resetStateOnShiftStart = () => {
-    state.tables = [];
-    state.orderHistory = [];
-    state.activeWaiters = [];
-    state.shiftStartTime = Date.now();
-    state.shiftActive = true;
-  };
-
-  const resetStateOnShiftEnd = () => {
-    state.shiftActive = false;
-    state.shiftStartTime = null;
-    state.tables = [];
-    state.orderHistory = [];
-    state.activeWaiters = [];
-  };
-
-  const emitStateUpdate = () => io.emit('state_update', state);
 
   app.use(cors({ origin: CORS_ORIGIN }));
   app.use(express.json());
 
+  const emitVenueState = (slug, state) => {
+    io.to(`venue:${slug}`).emit('state_update', state);
+  };
+
   io.on('connection', (socket) => {
-    socket.emit('state_update', state);
-  });
+    const joinVenue = (slug) => {
+      if (!slug || typeof slug !== 'string') return;
+      for (const room of socket.rooms) {
+        if (room.startsWith('venue:')) socket.leave(room);
+      }
+      const venue = store.getVenue(slug);
+      if (!venue || venue.status !== 'active' || venue.expiresAt < Date.now()) {
+        return;
+      }
+      socket.join(`venue:${slug}`);
+      socket.emit('state_update', venue.state);
+    };
 
-  async function isValidManagerKey(key) {
-    if (!key || typeof key !== 'string') return false;
-    const trimmed = key.trim();
-    if (!trimmed) return false;
-
-    if (isMemoryMode) {
-      return trimmed === managerKey;
+    if (socket.handshake.query?.venue) {
+      joinVenue(String(socket.handshake.query.venue));
     }
 
+    socket.on('join_venue', (slug) => joinVenue(slug));
+  });
+
+  // --- Auth Middlewares ---
+  function requireSuperAdmin(req, res, next) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ message: 'Требуется авторизация супер-админа' });
+    }
     try {
-      const doc = await db.collection('managerKeys').doc(trimmed).get();
-      return doc.exists;
-    } catch (error) {
-      console.error('Error verifying manager key in Firestore:', error);
-      return false;
+      const payload = jwt.verify(authHeader.slice(7), JWT_SECRET);
+      if (payload.role !== 'superadmin') {
+        return res.status(403).json({ message: 'Недостаточно прав' });
+      }
+      req.user = payload;
+      return next();
+    } catch {
+      return res.status(401).json({ message: 'Недействительный токен' });
     }
   }
 
-  function requireManager(req, res, next) {
+  function requireActiveVenue(req, res, next) {
+    const { slug } = req.params;
+    const venue = store.getVenue(slug);
+    if (!venue) {
+      return res.status(404).json({ message: 'Заведение не найдено' });
+    }
+    if (venue.status !== 'active') {
+      return res.status(403).json({
+        code: 'VENUE_SUSPENDED',
+        message: 'Доступ к заведению приостановлен. Свяжитесь с администратором.',
+      });
+    }
+    if (venue.expiresAt < Date.now()) {
+      return res.status(402).json({
+        code: 'SUBSCRIPTION_EXPIRED',
+        message: 'Срок подписки истёк. Продлите доступ для продолжения работы.',
+      });
+    }
+    req.venue = venue;
+    return next();
+  }
+
+  function requireVenueManager(req, res, next) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return res.status(401).json({ message: 'Требуется авторизация менеджера' });
     }
-    const token = authHeader.slice(7);
     try {
-      const payload = jwt.verify(token, JWT_SECRET);
-      if (payload.role !== 'manager') {
-        return res.status(403).json({ message: 'Недостаточно прав доступа' });
+      const payload = jwt.verify(authHeader.slice(7), JWT_SECRET);
+      const isAllowed =
+        payload.role === 'superadmin' ||
+        (payload.role === 'manager' && payload.venueSlug === req.params.slug);
+      if (!isAllowed) {
+        return res.status(403).json({ message: 'Нет доступа к этому заведению' });
       }
       req.user = payload;
       return next();
@@ -217,101 +161,204 @@ function createServerApp(options = {}) {
     }
   }
 
-  // --- Health & State ---
+  // --- Health ---
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
-      mode: isMemoryMode ? 'memory' : 'firestore',
-      shiftActive: state.shiftActive,
+      mode: 'sqlite-saas',
+      venuesCount: store.listVenues().length,
     });
   });
 
-  app.get('/api/state', (req, res) => res.json(state));
+  // --- Super Admin Routes ---
+  app.post('/api/admin/login', (req, res) => {
+    const { adminKey } = req.body || {};
+    if (typeof adminKey === 'string' && adminKey.trim() === superAdminKey) {
+      const token = jwt.sign({ role: 'superadmin' }, JWT_SECRET, { expiresIn: '12h' });
+      return res.json({ success: true, token });
+    }
+    return res.status(403).json({ success: false, message: 'Неверный ключ супер-админа' });
+  });
 
-  // --- Auth ---
-  app.post('/api/auth/manager', async (req, res) => {
+  app.get('/api/admin/venues', requireSuperAdmin, (req, res) => {
+    const venues = store.listVenues().map(summarizeVenue);
+    return res.json({ venues });
+  });
+
+  app.post('/api/admin/venues', requireSuperAdmin, (req, res) => {
     try {
-      const { managerKey: providedKey } = req.body || {};
-      const isValid = await isValidManagerKey(providedKey);
-      if (isValid) {
-        const token = jwt.sign({ role: 'manager' }, JWT_SECRET, { expiresIn: '8h' });
-        return res.json({ success: true, token });
-      }
-      return res.status(403).json({ success: false, message: 'Неверный ключ доступа' });
+      const { name, slug, currency, plan, days, managerKey, includeDefaultMenu } = req.body || {};
+      const { venue, managerKey: generatedKey } = store.createVenue({
+        name,
+        slug,
+        currency: currency || '₽',
+        plan: plan || 'pro',
+        days: Number(days) || 30,
+        managerKey,
+        includeDefaultMenu: includeDefaultMenu !== false,
+      });
+      return res.status(201).json({
+        venue: summarizeVenue(venue),
+        managerKey: generatedKey,
+      });
     } catch (error) {
-      console.error('Error in /api/auth/manager:', error);
-      return res.status(500).json({ success: false, message: 'Ошибка на сервере' });
+      return res.status(400).json({ message: error.message });
     }
   });
 
-  app.post('/api/waiter/login', (req, res) => {
+  app.patch('/api/admin/venues/:slug', requireSuperAdmin, (req, res) => {
+    const result = store.updateVenue(req.params.slug, req.body || {});
+    if (!result) {
+      return res.status(404).json({ message: 'Заведение не найдено' });
+    }
+    return res.json({
+      venue: summarizeVenue(result.venue),
+      newManagerKey: result.newManagerKey,
+    });
+  });
+
+  app.delete('/api/admin/venues/:slug', requireSuperAdmin, (req, res) => {
+    const deleted = store.deleteVenue(req.params.slug);
+    if (!deleted) {
+      return res.status(404).json({ message: 'Заведение не найдено' });
+    }
+    return res.sendStatus(200);
+  });
+
+  // --- Public Self-Serve Trial Onboarding & Venue Info ---
+  app.post('/api/venues/register', (req, res) => {
+    try {
+      const { name, slug, currency, managerKey } = req.body || {};
+      const { venue, managerKey: createdKey } = store.createVenue({
+        name,
+        slug,
+        currency: currency || '₽',
+        plan: 'trial',
+        days: 7,
+        managerKey,
+        includeDefaultMenu: true,
+      });
+      return res.status(201).json({
+        venue: summarizeVenue(venue),
+        managerKey: createdKey,
+      });
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
+  });
+
+  app.get('/api/venues/:slug/info', (req, res) => {
+    const venue = store.getVenue(req.params.slug);
+    if (!venue) {
+      return res.status(404).json({ message: 'Заведение не найдено' });
+    }
+    return res.json({
+      slug: venue.slug,
+      name: venue.name,
+      currency: venue.currency,
+      status: venue.status,
+      plan: venue.plan,
+      expiresAt: venue.expiresAt,
+      isExpired: venue.expiresAt < Date.now(),
+    });
+  });
+
+  // --- Tenant-Scoped POS Routes (/api/v/:slug/...) ---
+  const tenantRouter = express.Router({ mergeParams: true });
+  tenantRouter.use(requireActiveVenue);
+
+  tenantRouter.get('/state', (req, res) => {
+    res.json(req.venue.state);
+  });
+
+  tenantRouter.post('/auth/manager', (req, res) => {
+    const { managerKey } = req.body || {};
+    if (store.verifyVenueManagerKey(req.venue.slug, managerKey)) {
+      const token = jwt.sign(
+        { role: 'manager', venueSlug: req.venue.slug },
+        JWT_SECRET,
+        { expiresIn: '12h' }
+      );
+      return res.json({ success: true, token });
+    }
+    return res.status(403).json({ success: false, message: 'Неверный ключ доступа' });
+  });
+
+  tenantRouter.post('/waiter/login', (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!name) {
       return res.status(400).json({ message: 'Имя официанта не указано' });
     }
+    const { state } = req.venue;
     if (!state.activeWaiters.includes(name)) {
       state.activeWaiters.push(name);
-      emitStateUpdate();
+      store.saveVenueState(req.venue.slug, state);
+      emitVenueState(req.venue.slug, state);
     }
     return res.sendStatus(200);
   });
 
-  // --- Shifts ---
-  app.post('/api/shift/start', (req, res) => {
+  tenantRouter.post('/shift/start', (req, res) => {
+    const { state } = req.venue;
     if (!state.shiftActive) {
-      resetStateOnShiftStart();
-      emitStateUpdate();
+      state.tables = [];
+      state.orderHistory = [];
+      state.activeWaiters = [];
+      state.shiftStartTime = Date.now();
+      state.shiftActive = true;
+      store.saveVenueState(req.venue.slug, state);
+      emitVenueState(req.venue.slug, state);
     }
     return res.sendStatus(200);
   });
 
-  app.post('/api/shift/end', async (req, res) => {
-    try {
-      const { managerKey: providedKey, duration } = req.body || {};
-      if (!state.shiftActive) {
-        return res.status(400).json({ message: 'Смена не активна' });
-      }
-      const isValid = await isValidManagerKey(providedKey);
-      if (!isValid) {
-        return res.status(403).json({ success: false, message: 'Неверный ключ доступа' });
-      }
-
-      const totalRevenue = state.orderHistory.reduce((acc, order) => acc + order.total, 0);
-      state.shiftHistory.unshift({
-        id: `shift-${state.shiftStartTime}`,
-        startTime: state.shiftStartTime,
-        endTime: Date.now(),
-        duration: typeof duration === 'string' ? duration : '00:00:00',
-        orders: state.orderHistory,
-        totalRevenue,
-        waiters: state.activeWaiters,
-      });
-      resetStateOnShiftEnd();
-      emitStateUpdate();
-      return res.status(200).json({ success: true });
-    } catch (error) {
-      console.error('Error in /api/shift/end:', error);
-      return res.status(500).json({ success: false, message: 'Ошибка на сервере' });
+  tenantRouter.post('/shift/end', (req, res) => {
+    const { managerKey, duration } = req.body || {};
+    const { state } = req.venue;
+    if (!state.shiftActive) {
+      return res.status(400).json({ message: 'Смена не активна' });
     }
+    if (!store.verifyVenueManagerKey(req.venue.slug, managerKey)) {
+      return res.status(403).json({ success: false, message: 'Неверный ключ доступа' });
+    }
+    const totalRevenue = state.orderHistory.reduce((acc, order) => acc + order.total, 0);
+    state.shiftHistory.unshift({
+      id: `shift-${state.shiftStartTime}`,
+      startTime: state.shiftStartTime,
+      endTime: Date.now(),
+      duration: typeof duration === 'string' ? duration : '00:00:00',
+      orders: state.orderHistory,
+      totalRevenue,
+      waiters: state.activeWaiters,
+    });
+    state.shiftActive = false;
+    state.shiftStartTime = null;
+    state.tables = [];
+    state.orderHistory = [];
+    state.activeWaiters = [];
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
+    return res.status(200).json({ success: true });
   });
 
-  app.delete('/api/shift/:id', requireManager, (req, res) => {
-    const { id } = req.params;
-    const prevLength = state.shiftHistory.length;
-    state.shiftHistory = state.shiftHistory.filter((shift) => shift.id !== id);
-    if (state.shiftHistory.length === prevLength) {
+  tenantRouter.delete('/shift/:id', requireVenueManager, (req, res) => {
+    const { state } = req.venue;
+    const prev = state.shiftHistory.length;
+    state.shiftHistory = state.shiftHistory.filter((s) => s.id !== req.params.id);
+    if (state.shiftHistory.length === prev) {
       return res.status(404).json({ message: 'Смена не найдена' });
     }
-    emitStateUpdate();
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.sendStatus(200);
   });
 
-  // --- Tables & Orders ---
-  app.post('/api/tables', (req, res) => {
+  tenantRouter.post('/tables', (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!name) {
       return res.status(400).json({ message: 'Название стола не указано' });
     }
+    const { state } = req.venue;
     const now = Date.now();
     const newTable = {
       id: `table-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -321,33 +368,49 @@ function createServerApp(options = {}) {
       createdAt: now,
     };
     state.tables.push(newTable);
-    emitStateUpdate();
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.status(201).json(newTable);
   });
 
-  app.put('/api/tables/:id/order', (req, res) => {
-    const { id } = req.params;
+  tenantRouter.delete('/tables/:id', (req, res) => {
+    const { state } = req.venue;
+    const table = state.tables.find((t) => t.id === req.params.id);
+    if (!table) {
+      return res.status(404).json({ message: 'Стол не найден' });
+    }
+    if (table.orderItems.length > 0) {
+      return res.status(400).json({ message: 'Нельзя удалить стол с активными позициями' });
+    }
+    state.tables = state.tables.filter((t) => t.id !== req.params.id);
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
+    return res.sendStatus(200);
+  });
+
+  tenantRouter.put('/tables/:id/order', (req, res) => {
     const { orderItems } = req.body || {};
     if (!Array.isArray(orderItems)) {
       return res.status(400).json({ message: 'Некорректный формат заказа' });
     }
-    const tableIndex = state.tables.findIndex((t) => t.id === id);
-    if (tableIndex === -1) {
+    const { state } = req.venue;
+    const idx = state.tables.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
       return res.status(404).json({ message: 'Стол не найден' });
     }
-    state.tables[tableIndex].orderItems = orderItems;
-    emitStateUpdate();
+    state.tables[idx].orderItems = orderItems;
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.sendStatus(200);
   });
 
-  app.put('/api/tables/:id/discount', (req, res) => {
-    const { id } = req.params;
+  tenantRouter.put('/tables/:id/discount', (req, res) => {
     const { type, value } = req.body || {};
-    const tableIndex = state.tables.findIndex((t) => t.id === id);
-    if (tableIndex === -1) {
+    const { state } = req.venue;
+    const idx = state.tables.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
       return res.status(404).json({ message: 'Стол не найден' });
     }
-
     if (type !== 'percentage' && type !== 'fixed') {
       return res.status(400).json({ message: 'Некорректный тип скидки' });
     }
@@ -355,42 +418,39 @@ function createServerApp(options = {}) {
     if (!Number.isFinite(numericValue) || numericValue <= 0) {
       return res.status(400).json({ message: 'Скидка должна быть положительным числом' });
     }
-
-    const table = state.tables[tableIndex];
-    const subtotal = table.orderItems.reduce(
+    const subtotal = state.tables[idx].orderItems.reduce(
       (acc, item) => acc + item.product.price * item.quantity,
       0
     );
-
     if (type === 'fixed' && numericValue > subtotal) {
       return res.status(400).json({
-        message: `Скидка не может быть больше суммы заказа (${subtotal} руб.)`,
+        message: `Скидка не может быть больше суммы заказа (${subtotal} ${req.venue.currency})`,
       });
     }
     if (type === 'percentage' && numericValue > 100) {
-      return res
-        .status(400)
-        .json({ message: 'Процентная скидка не может быть больше 100%' });
+      return res.status(400).json({ message: 'Процентная скидка не может быть больше 100%' });
     }
-
-    state.tables[tableIndex].discount = { type, value: numericValue };
-    emitStateUpdate();
+    state.tables[idx].discount = { type, value: numericValue };
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.sendStatus(200);
   });
 
-  app.delete('/api/tables/:id/discount', (req, res) => {
-    const { id } = req.params;
-    const tableIndex = state.tables.findIndex((t) => t.id === id);
-    if (tableIndex === -1) {
+  tenantRouter.delete('/tables/:id/discount', (req, res) => {
+    const { state } = req.venue;
+    const idx = state.tables.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
       return res.status(404).json({ message: 'Стол не найден' });
     }
-    state.tables[tableIndex].discount = null;
-    emitStateUpdate();
+    state.tables[idx].discount = null;
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.sendStatus(200);
   });
 
-  app.post('/api/orders/complete', (req, res) => {
-    const { tableId, waiterName } = req.body || {};
+  tenantRouter.post('/orders/complete', (req, res) => {
+    const { tableId, waiterName, paymentMethod } = req.body || {};
+    const { state } = req.venue;
     const table = state.tables.find((t) => t.id === tableId);
     if (!table) {
       return res.status(404).json({ message: 'Стол не найден' });
@@ -410,148 +470,129 @@ function createServerApp(options = {}) {
       subtotal,
       total,
       discountAmount,
+      paymentMethod: paymentMethod === 'card' ? 'card' : 'cash',
       completedAt: Date.now(),
       waiterName: waiterName || 'Неизвестно',
     };
     state.orderHistory.unshift(completedOrder);
     state.tables = state.tables.filter((t) => t.id !== tableId);
-    emitStateUpdate();
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
     return res.status(200).json(completedOrder);
   });
 
-  // --- Menu CRUD (Manager only) ---
-  app.post('/api/menu', requireManager, async (req, res) => {
-    try {
-      const { type, parentId, name, price } = req.body || {};
-      const trimmedName = typeof name === 'string' ? name.trim() : '';
-      if (!trimmedName) {
-        return res.status(400).json({ message: 'Название не указано' });
+  tenantRouter.post('/menu', requireVenueManager, (req, res) => {
+    const { type, parentId, name, price } = req.body || {};
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    if (!trimmedName) {
+      return res.status(400).json({ message: 'Название не указано' });
+    }
+    const { state } = req.venue;
+    const idSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (type === 'category') {
+      const newCategory = {
+        id: `cat-${idSuffix}`,
+        name: trimmedName,
+        subcategories: [],
+        products: [],
+      };
+      state.menu.push(newCategory);
+      store.saveVenueState(req.venue.slug, state);
+      emitVenueState(req.venue.slug, state);
+      return res.status(201).json(newCategory);
+    }
+
+    if (type === 'subcategory') {
+      const category = state.menu.find((c) => c.id === parentId);
+      if (!category) {
+        return res.status(404).json({ message: 'Категория не найдена' });
       }
+      const newSub = { id: `sub-${idSuffix}`, name: trimmedName, products: [] };
+      category.subcategories.push(newSub);
+      store.saveVenueState(req.venue.slug, state);
+      emitVenueState(req.venue.slug, state);
+      return res.status(201).json(newSub);
+    }
 
-      const idSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-      if (type === 'category') {
-        const newCategory = {
-          id: `cat-${idSuffix}`,
-          name: trimmedName,
-          subcategories: [],
-          products: [],
-        };
-        state.menu.push(newCategory);
-        await persistMenu();
-        emitStateUpdate();
-        return res.status(201).json(newCategory);
+    if (type === 'product') {
+      const numericPrice = Number(price);
+      if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+        return res.status(400).json({ message: 'Цена должна быть неотрицательным числом' });
       }
-
-      if (type === 'subcategory') {
-        const category = state.menu.find((c) => c.id === parentId);
-        if (!category) {
-          return res.status(404).json({ message: 'Категория не найдена' });
-        }
-        const newSubcategory = {
-          id: `sub-${idSuffix}`,
-          name: trimmedName,
-          products: [],
-        };
-        category.subcategories.push(newSubcategory);
-        await persistMenu();
-        emitStateUpdate();
-        return res.status(201).json(newSubcategory);
-      }
-
-      if (type === 'product') {
-        const numericPrice = Number(price);
-        if (!Number.isFinite(numericPrice) || numericPrice < 0) {
-          return res.status(400).json({ message: 'Цена должна быть неотрицательным числом' });
-        }
-        const newProduct = {
-          id: `prod-${idSuffix}`,
-          name: trimmedName,
-          price: numericPrice,
-        };
-
-        let parentContainer = state.menu.find((c) => c.id === parentId);
-        if (!parentContainer) {
-          for (const category of state.menu) {
-            const sub = category.subcategories.find((s) => s.id === parentId);
-            if (sub) {
-              parentContainer = sub;
-              break;
-            }
+      const newProduct = { id: `prod-${idSuffix}`, name: trimmedName, price: numericPrice };
+      let container = state.menu.find((c) => c.id === parentId);
+      if (!container) {
+        for (const cat of state.menu) {
+          const sub = cat.subcategories.find((s) => s.id === parentId);
+          if (sub) {
+            container = sub;
+            break;
           }
         }
-
-        if (!parentContainer) {
-          return res.status(404).json({ message: 'Родительская категория или подкатегория не найдена' });
-        }
-
-        parentContainer.products.push(newProduct);
-        await persistMenu();
-        emitStateUpdate();
-        return res.status(201).json(newProduct);
       }
+      if (!container) {
+        return res.status(404).json({ message: 'Родительская категория или подкатегория не найдена' });
+      }
+      container.products.push(newProduct);
+      store.saveVenueState(req.venue.slug, state);
+      emitVenueState(req.venue.slug, state);
+      return res.status(201).json(newProduct);
+    }
 
+    return res.status(400).json({ message: 'Некорректный тип элемента меню' });
+  });
+
+  tenantRouter.delete('/menu/:type/:id', requireVenueManager, (req, res) => {
+    const { type, id } = req.params;
+    const { state } = req.venue;
+    let removed = false;
+
+    if (type === 'category') {
+      const prev = state.menu.length;
+      state.menu = state.menu.filter((c) => c.id !== id);
+      removed = state.menu.length < prev;
+    } else if (type === 'subcategory') {
+      for (const cat of state.menu) {
+        const prev = cat.subcategories.length;
+        cat.subcategories = cat.subcategories.filter((s) => s.id !== id);
+        if (cat.subcategories.length < prev) {
+          removed = true;
+          break;
+        }
+      }
+    } else if (type === 'product') {
+      for (const cat of state.menu) {
+        const prevCat = cat.products.length;
+        cat.products = cat.products.filter((p) => p.id !== id);
+        if (cat.products.length < prevCat) {
+          removed = true;
+          break;
+        }
+        for (const sub of cat.subcategories) {
+          const prevSub = sub.products.length;
+          sub.products = sub.products.filter((p) => p.id !== id);
+          if (sub.products.length < prevSub) {
+            removed = true;
+            break;
+          }
+        }
+        if (removed) break;
+      }
+    } else {
       return res.status(400).json({ message: 'Некорректный тип элемента меню' });
-    } catch (error) {
-      console.error('Error in POST /api/menu:', error);
-      return res.status(500).json({ message: 'Ошибка при сохранении меню' });
     }
+
+    if (!removed) {
+      return res.status(404).json({ message: 'Элемент меню не найден' });
+    }
+    store.saveVenueState(req.venue.slug, state);
+    emitVenueState(req.venue.slug, state);
+    return res.sendStatus(200);
   });
 
-  app.delete('/api/menu/:type/:id', requireManager, async (req, res) => {
-    try {
-      const { type, id } = req.params;
-      let removed = false;
+  app.use('/api/v/:slug', tenantRouter);
 
-      if (type === 'category') {
-        const prev = state.menu.length;
-        state.menu = state.menu.filter((c) => c.id !== id);
-        removed = state.menu.length < prev;
-      } else if (type === 'subcategory') {
-        for (const category of state.menu) {
-          const prev = category.subcategories.length;
-          category.subcategories = category.subcategories.filter((s) => s.id !== id);
-          if (category.subcategories.length < prev) {
-            removed = true;
-            break;
-          }
-        }
-      } else if (type === 'product') {
-        for (const category of state.menu) {
-          const prevCat = category.products.length;
-          category.products = category.products.filter((p) => p.id !== id);
-          if (category.products.length < prevCat) {
-            removed = true;
-            break;
-          }
-          for (const sub of category.subcategories) {
-            const prevSub = sub.products.length;
-            sub.products = sub.products.filter((p) => p.id !== id);
-            if (sub.products.length < prevSub) {
-              removed = true;
-              break;
-            }
-          }
-          if (removed) break;
-        }
-      } else {
-        return res.status(400).json({ message: 'Некорректный тип элемента меню' });
-      }
-
-      if (!removed) {
-        return res.status(404).json({ message: 'Элемент меню не найден' });
-      }
-
-      await persistMenu();
-      emitStateUpdate();
-      return res.sendStatus(200);
-    } catch (error) {
-      console.error('Error in DELETE /api/menu/:type/:id:', error);
-      return res.status(500).json({ message: 'Ошибка при удалении элемента меню' });
-    }
-  });
-
-  // Production static serving
   if (process.env.NODE_ENV === 'production') {
     app.use(express.static(path.join(__dirname, '..', 'client', 'dist')));
     app.get('*', (req, res) => {
@@ -559,38 +600,15 @@ function createServerApp(options = {}) {
     });
   }
 
-  const loadInitialData = async () => {
-    if (menuRef) {
-      const menuDoc = await menuRef.get();
-      if (menuDoc.exists && Array.isArray(menuDoc.data().menuData)) {
-        state.menu = menuDoc.data().menuData;
-        console.log('Menu loaded from Firestore.');
-      } else {
-        console.warn(
-          'Menu document not found in Firestore. Run `npm run seed:menu -w server` to initialize it.'
-        );
-      }
-    } else {
-      console.log(
-        `Running in local in-memory mode (no Firebase credentials found). Demo manager key: "${managerKey}"`
-      );
-    }
-  };
-
-  return { app, server, io, state, loadInitialData, isMemoryMode };
+  return { app, server, io, store };
 }
 
-const startServer = async () => {
-  try {
-    const { server, loadInitialData } = createServerApp();
-    await loadInitialData();
-    server.listen(PORT, () => {
-      console.log(`Server running on http://localhost:${PORT}`);
-    });
-  } catch (error) {
-    console.error('Failed to start server:', error);
-    process.exit(1);
-  }
+const startServer = () => {
+  const { server } = createServerApp();
+  server.listen(PORT, () => {
+    console.log(`Waiter POS SaaS Server running on http://localhost:${PORT}`);
+    console.log(`Super-Admin key: "${SUPER_ADMIN_KEY}" | Demo venue slug: "demo" (manager key: "${DEMO_MANAGER_KEY}")`);
+  });
 };
 
 if (require.main === module) {
