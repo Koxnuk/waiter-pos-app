@@ -1,235 +1,178 @@
 # Waiter's Assistant POS 🍽️
 
-[![GitHub](https://img.shields.io/badge/GitHub-Koxnuk%2Fwaiter--pos--app-blue?style=flat-square&logo=github)](https://github.com/Koxnuk/waiter-pos-app)
+[![CI](https://github.com/Koxnuk/waiter-pos-app/actions/workflows/ci.yml/badge.svg)](https://github.com/Koxnuk/waiter-pos-app/actions/workflows/ci.yml)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-Express%20%2B%20Socket.IO-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Firestore](https://img.shields.io/badge/Firebase-Firestore-FFCA28?style=flat-square&logo=firebase&logoColor=black)](https://firebase.google.com/)
 
-Веб-приложение для официантов и менеджеров, предназначенное для управления заказами, столами и сменами в ресторане в режиме реального времени.
+> **English** | [Русский](#-русская-версия)
 
-## 🔍 Общее описание
+A real-time full-stack Point of Sale (POS) web application for restaurants. Built to synchronize tables, orders, discounts, shifts, and menu updates instantly across waiters and managers via WebSockets.
 
-- **Следи за активными столами и заказами**
-- **Управляй сменами и просматривай статистику**
-- **Мгновенно получай обновления о действиях коллег**
-- **Используй раздельные интерфейсы для Официанта и Менеджера**
-- **Удобный интерфейс с быстрой навигацией и адаптивным дизайном**
+---
 
-## 🧰 Технологический стек
+## ✨ Key Features
 
-| Слой | Технологии |
-|------|------------|
-| **Backend** | Node.js, Express, Socket.IO |
-| **Frontend** | React, TypeScript, Vite, Tailwind CSS |
-| **База данных** | Firestore |
-| **Инфраструктура** | Render, REST API, WebSockets |
+- **Real-Time Multi-Client Sync** — instant state updates across all connected terminals using Socket.IO.
+- **Role-Based Workflows** — dedicated interfaces for **Waiters** (tables, orders, discounts, order completion) and **Managers** (shift lifecycle, live waiter statistics, full menu CRUD, shift & order history).
+- **JWT-Protected Manager Operations** — manager access keys issue signed JWTs (`Authorization: Bearer <token>`) required for menu modifications and shift history deletion.
+- **Zero-Config Local Demo Mode** — runs out of the box with an in-memory store and preloaded menu when Firebase credentials are not configured; seamlessly switches to **Firebase Firestore** in production.
+- **Monorepo Architecture** — clean `client` (React + TypeScript + Vite + Tailwind CSS) and `server` (Node.js + Express + Socket.IO) workspaces with automated API tests and GitHub Actions CI.
 
-## 📁 Структура проекта
-waiter-pos-app/
+## 🧰 Tech Stack
 
-├── client/ # Клиентская часть (React + Vite)
+| Layer | Technologies |
+| --- | --- |
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Socket.IO Client |
+| **Backend** | Node.js, Express, Socket.IO, JWT (`jsonwebtoken`) |
+| **Database** | Firebase Firestore (with automatic local in-memory fallback) |
+| **Testing & CI** | Node.js Test Runner (`node:test`), TypeScript strict check, GitHub Actions |
 
-│ ├── src/
+## 🚀 Quick Start
 
-│ │ ├── components/ # UI компоненты (Modal, icons)
+### 1. Clone & Install
 
-│ │ ├── assets/ # Статические ассеты (логотип)
-
-│ │ ├── App.tsx # Главный компонент приложения
-
-│ │ ├── main.tsx # Точка входа
-
-│ │ ├── index.css # Глобальные стили
-
-│ │ └── types.ts # TypeScript типы и интерфейсы
-
-│ ├── public/ # Статические файлы
-
-│ ├── dist/ # Собранное приложение
-
-│ ├── package.json # Зависимости клиента
-
-│ ├── vite.config.ts # Конфигурация Vite
-
-│ └── tailwind.config.js # Конфигурация Tailwind
-
-├── server/ # Серверная часть (Node.js + Express)
-
-│ ├── server.js # Основной файл Express и Socket.IO
-
-│ ├── seed.js # Скрипты для наполнения БД
-
-│ ├── generate-key.js # Скрипт генерации ключа менеджера
-
-│ ├── package.json # Зависимости сервера
-
-│ └── serviceAccountKey.json # Ключ доступа к Firebase (локально)
-
-├── package.json # Корневые скрипты и воркспейсы
-
-└── README.md
-
-Code
-## 📦 Как запустить проект
-
-### 1. Клонировать репозиторий
-bash
+```bash
 git clone https://github.com/Koxnuk/waiter-pos-app.git
 cd waiter-pos-app
-2. Установка локально
-Backend и Frontend (одной командой)
-code
-Bash
-# Установить все зависимости
-npm run install:all
+npm install
+```
 
-# Настроить Firebase (создать server/serviceAccountKey.json)
+### 2. Run Locally (Zero-Config Demo Mode)
 
-## Сгенерировать ключ менеджера
-npm run generate:key -w server
+No database setup is required to try the app locally:
 
-## Запустить проект
+```bash
 npm run dev
+```
 
-Frontend будет доступен по http://localhost:3000
+- **Frontend:** `http://localhost:3000`
+- **Backend:** `http://localhost:5000`
+- **Default Demo Manager Key:** `demo-manager` (configurable via `DEMO_MANAGER_KEY`)
 
-Backend — по http://localhost:5000
+### 3. Production Setup with Firebase Firestore
 
-## 🛠 Основные функциональные модули
-Shifts — начало, завершение смены, отслеживание длительности и общей выручки.
-Auth — аутентификация по ролям (менеджер по ключу, официант по имени).
-Orders — создание, редактирование, применение скидок и закрытие заказов.
-Tables — добавление столов и привязка к ним заказов.
-Menu — CRUD-операции для категорий, подкатегорий и продуктов.
-History — просмотр завершенных заказов и истории всех смен.
-Real-time — синхронизация состояния между всеми клиентами через WebSockets.
+1. Copy `.env.example` to `.env` and set `JWT_SECRET` and `CORS_ORIGIN`.
+2. Place your Firebase Admin credentials at `server/serviceAccountKey.json` (or provide the JSON via the `FIREBASE_SERVICE_ACCOUNT` environment variable).
+3. Initialize Firestore data:
 
-## 📑 API Endpoints
-GET /api/state — получить текущее состояние всего приложения.
-POST /api/shift/start — начать новую смену.
-POST /api/shift/end — завершить текущую смену.
-POST /api/auth/manager — аутентификация менеджера.
-POST /api/waiter/login — логин официанта по имени.
-POST /api/tables — создать новый стол.
-PUT /api/tables/:id/order — обновить состав заказа для стола.
-PUT /api/tables/:id/discount — применить скидку к заказу.
-POST /api/orders/complete — завершить заказ и перенести в историю.
-## ⚡ Real-time и синхронизация
-Мгновенные обновления состояния столов и заказов.
-Централизованное состояние на сервере для всех клиентов.
-Автоматическая синхронизация при подключении нового клиента.
-Использование WebSockets (Socket.IO) для двунаправленной связи.
-## 🧩 Особенности архитектуры
-Клиент-серверное разделение с монорепозиторием (NPM Workspaces).
-Real-time архитектура на базе WebSockets.
-Состояние на сервере (Stateful): Сервер хранит текущее состояние смены, что упрощает синхронизацию.
-Типизация на фронтенде (TypeScript) для надежности.
-Проксирование запросов на клиенте для удобства разработки.
-CORS для безопасного взаимодействия между клиентом и сервером.
-## ⚙️ Планы развития
-Мобильная адаптация и улучшение UI/UX.
-Расширенная аналитика (графики, популярные позиции).
-Возможность разделения счета между гостями.
-Интеграция с принтером для печати чеков.
-Более гранулярное управление правами пользователей.
-## 🚀 Быстрый старт
-Доступные команды
-code
-Bash
-# Запустить клиент и сервер в режиме разработки
-npm run dev
-
-# Установить все зависимости для клиента и сервера
-npm run install:all
-
-# Сгенерировать новый ключ менеджера
-npm run generate:key -w server
-
-# Наполнить БД тестовым меню
+```bash
 npm run seed:menu -w server
+npm run generate:key -w server
+```
 
-Структура данных
+4. Build and start:
 
+```bash
+npm run build
+NODE_ENV=production npm start
+```
 
-Стол (Table)
+## 🧪 Scripts & Testing
 
-code
+```bash
+npm run dev        # Run client and server concurrently
+npm run typecheck  # TypeScript strict type-checking for client
+npm run build      # Production build for client
+npm test           # Run backend unit & API integration tests
+```
 
-TypeScript
+## 📑 REST API Overview
 
-interface Table {
+| Method | Endpoint | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Public | Health check & storage mode (`memory` / `firestore`) |
+| `GET` | `/api/state` | Public | Full current shift, tables, menu, and history state |
+| `POST` | `/api/auth/manager` | Key | Authenticate manager and return JWT |
+| `POST` | `/api/waiter/login` | Public | Register active waiter for the current shift |
+| `POST` | `/api/shift/start` | Public | Start a new shift |
+| `POST` | `/api/shift/end` | Key | End active shift and archive revenue & orders |
+| `DELETE` | `/api/shift/:id` | Manager JWT | Delete an archived shift from history |
+| `POST` | `/api/tables` | Public | Open a new table |
+| `PUT` | `/api/tables/:id/order` | Public | Update table order items |
+| `PUT` | `/api/tables/:id/discount` | Public | Apply percentage or fixed discount |
+| `DELETE` | `/api/tables/:id/discount` | Public | Remove discount from table |
+| `POST` | `/api/orders/complete` | Public | Close table order and record it in shift history |
+| `POST` | `/api/menu` | Manager JWT | Add category, subcategory, or product |
+| `DELETE` | `/api/menu/:type/:id` | Manager JWT | Delete category, subcategory, or product |
 
-  id: string;
-  
-  name: string;
-  
-  orderItems: OrderItem[];
-  
-  discount: Discount | null;
-  
-  createdAt: number;
-}
+## 📁 Project Structure
 
+```text
+waiter-pos-app/
+├── .github/workflows/ci.yml   # GitHub Actions CI (typecheck, build, test)
+├── client/                    # React + TypeScript + Vite + Tailwind CSS
+│   ├── src/
+│   │   ├── assets/            # Static assets (logo)
+│   │   ├── components/        # Reusable UI components (Modal, icons)
+│   │   ├── App.tsx            # Main POS application
+│   │   ├── main.tsx           # React entry point
+│   │   └── types.ts           # Shared TypeScript interfaces
+│   ├── tsconfig.json
+│   └── vite.config.ts
+├── server/                    # Express + Socket.IO + Firestore
+│   ├── server.js              # API routes, WebSocket sync, storage abstraction
+│   ├── server.test.js         # Automated unit & integration tests
+│   ├── seedMenu.js            # Seed default menu into Firestore
+│   ├── generate-key.js        # Generate manager access key
+│   └── seed.js                # Bulk seed manager keys from env
+├── Tests/                     # Manual QA documentation (test plan & cases)
+├── diagrams/                  # System architecture & UML diagrams
+├── mokups/                    # UI mockups
+├── .env.example               # Environment variables template
+└── package.json               # NPM Workspaces root scripts
+```
 
-Позиция в заказе (OrderItem)
+---
 
-code
+## 🇷🇺 Русская версия
 
-TypeScript
+Полноценное веб-приложение (POS-система) для ресторанов и кафе. Позволяет официантам и менеджерам управлять столами, заказами, скидками, меню и сменами с мгновенной синхронизацией между всеми устройствами через WebSockets.
 
-interface OrderItem {
+### ✨ Основные возможности
 
-  product: Product;
-  
-  quantity: number;
-}
+- **Синхронизация в реальном времени** — все изменения столов, заказов и меню мгновенно передаются подключённым клиентам через Socket.IO.
+- **Разделение ролей** — отдельные рабочие пространства для **Официанта** (столы, заказы, скидки, закрытие чеков) и **Менеджера** (управление сменами, статистика официантов, CRUD-редактор меню, история заказов и смен).
+- **JWT-авторизация менеджера** — критические операции (редактирование меню, удаление истории смен) защищены JWT-токеном (`Authorization: Bearer <token>`).
+- **Локальный demo-режим без настройки БД** — если ключи Firebase не заданы, сервер автоматически запускается с хранилищем в памяти и предзаполненным меню; при наличии `serviceAccountKey.json` или `FIREBASE_SERVICE_ACCOUNT` работает с **Firebase Firestore**.
+- **Автотесты и CI** — интеграционные и юнит-тесты API на встроенном `node:test`, строгая проверка типов TypeScript и пайплайн GitHub Actions.
 
+### 🚀 Быстрый запуск
 
-Завершенный заказ (CompletedOrder)
+```bash
+git clone https://github.com/Koxnuk/waiter-pos-app.git
+cd waiter-pos-app
+npm install
+npm run dev
+```
 
-code
+- **Frontend:** `http://localhost:3000`
+- **Backend:** `http://localhost:5000`
+- **Ключ менеджера в локальном режиме:** `demo-manager` (можно изменить через `DEMO_MANAGER_KEY`)
 
-TypeScript
+### 🔧 Подключение Firebase Firestore (Production)
 
-interface CompletedOrder {
+1. Скопируйте `.env.example` в `.env` и задайте `JWT_SECRET` и `CORS_ORIGIN`.
+2. Поместите файл ключа в `server/serviceAccountKey.json` (или передайте JSON в переменную окружения `FIREBASE_SERVICE_ACCOUNT`).
+3. Инициализируйте меню и ключ менеджера:
 
-  id: string;
-  
-  
-tableName: string;
+```bash
+npm run seed:menu -w server
+npm run generate:key -w server
+```
 
-  orderItems: OrderItem[];
-  
-  total: number;
-  
-  completedAt: number;
-  
-  waiterName: string;
-}
-# 🔧 Разработка
+4. Соберите клиент и запустите сервер:
 
-Backend (Express + Socket.IO)
+```bash
+npm run build
+NODE_ENV=production npm start
+```
 
-Порт: 5000
+### 🧪 Проверка и тесты
 
-Автоперезагрузка: включена (nodemon)
-
-CORS: настроен для всех источников (*)
-
-Real-time: Обновления отправляются по событию state_update
-
-Frontend (React + Vite)
-
-Порт: 3000
-
-Hot Reload (HMR): включен
-
-TypeScript: строгая типизация
-
-Прокси: Настроен для перенаправления запросов с /api и /socket.io на backend
-# 📊 Мониторинг
-
-Деплой: waiter-pos-app.onrender.com
-
-Логи: доступны в дашборде Render.
-
-Статус сервиса: отслеживается Render.
-
-Сделано с ❤️ для оптимизации работы ресторанов!
+```bash
+npm run typecheck  # Проверка типов TypeScript
+npm run build      # Сборка production-бандла клиента
+npm test           # Запуск автотестов сервера
+```

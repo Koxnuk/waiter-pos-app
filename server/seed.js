@@ -1,28 +1,35 @@
 const admin = require('firebase-admin');
 
-// --- Инициализация Firebase ---
 try {
   const serviceAccount = require('./serviceAccountKey.json');
   admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount)
+    credential: admin.credential.cert(serviceAccount),
   });
-  console.log('Firebase Admin SDK инициализирован.');
+  console.log('Firebase Admin SDK initialized.');
 } catch (error) {
-  // Игнорируем ошибку, если Firebase уже инициализирован (полезно для скриптов)
   if (error.code !== 'app/duplicate-app') {
-    console.error('Ошибка инициализации Firebase:', error);
+    console.error('Firebase initialization failed. Ensure server/serviceAccountKey.json exists.', error.message);
     process.exit(1);
   }
 }
 
 const db = admin.firestore();
 
-// --- Ключи, которые нужно добавить в БД ---
-const accessKeys = ['Ki_6#', 'fG_$3', 'alpha-delta-99'];
+// Pass comma-separated keys via SEED_MANAGER_KEYS env var, e.g.:
+// SEED_MANAGER_KEYS="Fast-Wolf-78,Blue-Eagle-42" npm run seed -w server
+const rawKeys = process.env.SEED_MANAGER_KEYS || '';
+const accessKeys = rawKeys
+  .split(',')
+  .map((k) => k.trim())
+  .filter(Boolean);
+
+if (accessKeys.length === 0) {
+  console.error('No keys provided. Set SEED_MANAGER_KEYS or run `npm run generate:key -w server`.');
+  process.exit(1);
+}
 
 const seedManagerKeys = async () => {
   const keysCollection = db.collection('managerKeys');
-  console.log('Начинаем добавление ключей в ОТКРЫТОМ виде...');
 
   for (const key of accessKeys) {
     try {
@@ -31,17 +38,17 @@ const seedManagerKeys = async () => {
 
       if (!doc.exists) {
         await docRef.set({ createdAt: new Date() });
-        console.log(`✅ Ключ "${key}" успешно добавлен в БД.`);
+        console.log(`Added manager key: "${key}"`);
       } else {
-        console.log(`ℹ️ Ключ "${key}" уже существует в БД. Пропускаем.`);
+        console.log(`Manager key already exists, skipping: "${key}"`);
       }
     } catch (error) {
-      console.error(`❌ Ошибка при обработке ключа "${key}":`, error);
+      console.error(`Failed to seed key "${key}":`, error);
     }
   }
 };
 
 seedManagerKeys().then(() => {
-  console.log('Процесс наполнения БД завершен.');
+  console.log('Seeding completed.');
   process.exit(0);
 });

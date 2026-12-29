@@ -32,6 +32,7 @@ export default function App() {
   const [shiftHistory, setShiftHistory] = useState<ShiftHistoryEntry[]>([]);
   
   const [currentUserRole, setCurrentUserRole] = useState<Role | null>(null);
+  const [managerToken, setManagerToken] = useState<string | null>(null);
   const [currentWaiterName, setCurrentWaiterName] = useState<string | null>(null);
   const [activeWaiters, setActiveWaiters] = useState<string[]>([]);
   
@@ -97,15 +98,18 @@ export default function App() {
 
   useEffect(() => {
     if (shiftActive && shiftStartTime) {
-      const timer = setInterval(() => {
-        const diff = Date.now() - shiftStartTime;
+      const updateDuration = () => {
+        const diff = Math.max(0, Date.now() - shiftStartTime);
         const hours = String(Math.floor(diff / 3600000)).padStart(2, '0');
         const minutes = String(Math.floor((diff % 3600000) / 60000)).padStart(2, '0');
         const seconds = String(Math.floor((diff % 60000) / 1000)).padStart(2, '0');
         setShiftDuration(`${hours}:${minutes}:${seconds}`);
-      }, 1000);
+      };
+      updateDuration();
+      const timer = setInterval(updateDuration, 1000);
       return () => clearInterval(timer);
     }
+    setShiftDuration('00:00:00');
   }, [shiftActive, shiftStartTime]);
 
 
@@ -128,6 +132,7 @@ export default function App() {
             setEndShiftKeyModalOpen(false);
             setManagerKeyError(null);
             setCurrentUserRole(null);
+            setManagerToken(null);
         } else {
             const errorData = await res.json();
             setManagerKeyError(errorData.message || 'Произошла ошибка');
@@ -139,6 +144,7 @@ export default function App() {
   
   const handleSwitchUser = () => {
     setCurrentUserRole(null);
+    setManagerToken(null);
     setCurrentWaiterName(null);
     setPreShiftView('role_selection');
   };
@@ -153,6 +159,7 @@ export default function App() {
         const data = await res.json();
         if (res.ok && data.success) {
             setManagerKeyError(null);
+            setManagerToken(data.token ?? null);
             setCurrentUserRole('manager');
             setView('waiters');
         } else {
@@ -178,10 +185,12 @@ export default function App() {
   };
 
   const handleAddTable = async (name: string) => {
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
     await fetch('/api/tables', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name: trimmedName }),
     });
     setAddTableModalOpen(false);
   };
@@ -199,29 +208,24 @@ export default function App() {
   const handleAddItemToOrder = (product: Product) => {
     const currentTable = tables.find(t => t.id === selectedTable?.id);
     if (!currentTable) return;
-    const updatedOrderItems = [...currentTable.orderItems];
-    const existingItemIndex = updatedOrderItems.findIndex(item => item.product.id === product.id);
-    if (existingItemIndex > -1) {
-        updatedOrderItems[existingItemIndex].quantity += 1;
-    } else {
-        updatedOrderItems.push({ product, quantity: 1 });
-    }
+    const existingItem = currentTable.orderItems.find(item => item.product.id === product.id);
+    const updatedOrderItems = existingItem
+      ? currentTable.orderItems.map(item =>
+          item.product.id === product.id
+            ? { ...item, quantity: item.quantity + 1 }
+            : item
+        )
+      : [...currentTable.orderItems, { product, quantity: 1 }];
     handleUpdateOrder(currentTable.id, updatedOrderItems);
   };
   
   const handleRemoveItemFromOrder = (productId: string) => {
     const currentTable = tables.find(t => t.id === selectedTable?.id);
     if (!currentTable) return;
-    let updatedOrderItems = [...currentTable.orderItems];
-    const existingItemIndex = updatedOrderItems.findIndex(item => item.product.id === productId);
-
-    if (existingItemIndex > -1) {
-      if (updatedOrderItems[existingItemIndex].quantity > 1) {
-        updatedOrderItems[existingItemIndex].quantity -= 1;
-      } else {
-        updatedOrderItems = updatedOrderItems.filter(item => item.product.id !== productId);
-      }
-    }
+    const updatedOrderItems = currentTable.orderItems.flatMap(item => {
+      if (item.product.id !== productId) return [item];
+      return item.quantity > 1 ? [{ ...item, quantity: item.quantity - 1 }] : [];
+    });
     handleUpdateOrder(currentTable.id, updatedOrderItems);
   };
 
@@ -278,9 +282,13 @@ export default function App() {
   
   const handleAddMenuItem = async (name: string, price?: number) => {
     if (!addMenuModal) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (managerToken) {
+      headers.Authorization = `Bearer ${managerToken}`;
+    }
     await fetch('/api/menu', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ ...addMenuModal, name, price }),
     });
     setAddMenuModal(null);
@@ -301,7 +309,11 @@ export default function App() {
     }
     
     if (url) {
-        await fetch(url, { method: 'DELETE' });
+        const headers: Record<string, string> = {};
+        if (managerToken) {
+          headers.Authorization = `Bearer ${managerToken}`;
+        }
+        await fetch(url, { method: 'DELETE', headers });
     }
     
     setDeleteConfirmation(null);
@@ -412,7 +424,11 @@ export default function App() {
                 </div>
                 <div className="flex justify-end space-x-4 mt-6">
                     <button onClick={() => setDiscountModalOpen(true)} className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2 px-6 rounded-lg">Скидка</button>
-                    <button onClick={() => setCompleteOrderModalOpen(true)} className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-6 rounded-lg flex items-center">
+                    <button
+                      onClick={() => setCompleteOrderModalOpen(true)}
+                      disabled={currentSelectedTable.orderItems.length === 0}
+                      className="bg-green-600 hover:bg-green-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-bold py-2 px-6 rounded-lg flex items-center"
+                    >
                       <CheckIcon className="w-5 h-5 mr-2" />
                       Завершить заказ
                     </button>
@@ -762,7 +778,7 @@ export default function App() {
           </button>
         </div>
       ) : currentUserRole ? (
-        currentUserRole === 'waiter' ? <WaiterApp /> : <ManagerApp />
+        currentUserRole === 'waiter' ? WaiterApp() : ManagerApp()
       ) : (
         <div className="min-h-screen flex flex-col items-center bg-gray-900">
           <header className="w-full p-4 bg-gray-800 shadow-lg flex justify-between items-center sticky top-0 z-10">

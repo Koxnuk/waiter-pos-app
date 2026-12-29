@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon server.js",
     "start": "node server.js",
+    "test": "node --test server.test.js",
     "seed": "node seed.js",
     "seed:menu": "node seedMenu.js",
     "generate:key": "node generate-key.js"
