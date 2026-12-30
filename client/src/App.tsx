@@ -25,6 +25,7 @@ import {
   ClipboardListIcon,
 } from './components/icons';
 import Modal from './components/Modal';
+import MenuPickerModal from './components/MenuPickerModal';
 import SuperAdminPanel from './components/SuperAdminPanel';
 import logo from './assets/logo.png';
 
@@ -94,8 +95,9 @@ export default function App() {
   const [selectedTable, setSelectedTable] = useState<Table | null>(null);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [expandedShiftId, setExpandedShiftId] = useState<string | null>(null);
-  const [menuSearch, setMenuSearch] = useState('');
+  const [expandedShiftOrderId, setExpandedShiftOrderId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [preShiftManagerModalOpen, setPreShiftManagerModalOpen] = useState(false);
 
   // Modals
   const [startShiftModalOpen, setStartShiftModalOpen] = useState(false);
@@ -328,7 +330,8 @@ export default function App() {
         setManagerKeyError(null);
         setManagerToken(data.token ?? null);
         setCurrentUserRole('manager');
-        setView('waiters');
+        setPreShiftManagerModalOpen(false);
+        setView(shiftActive ? 'waiters' : 'shift_history');
       } else {
         setManagerKeyError(data.message || 'Неверный ключ.');
       }
@@ -509,23 +512,6 @@ export default function App() {
     () => orderHistory.reduce((acc, o) => acc + o.total, 0),
     [orderHistory]
   );
-
-  const filteredMenu = useMemo(() => {
-    const q = menuSearch.trim().toLowerCase();
-    if (!q) return menu;
-    return menu
-      .map((cat) => ({
-        ...cat,
-        products: cat.products.filter((p) => p.name.toLowerCase().includes(q)),
-        subcategories: cat.subcategories
-          .map((sub) => ({
-            ...sub,
-            products: sub.products.filter((p) => p.name.toLowerCase().includes(q)),
-          }))
-          .filter((sub) => sub.products.length > 0),
-      }))
-      .filter((cat) => cat.products.length > 0 || cat.subcategories.length > 0);
-  }, [menu, menuSearch]);
 
   // --- Super Admin View ---
   if (superAdminToken) {
@@ -851,10 +837,7 @@ export default function App() {
                   Стол: {currentSelectedTable.name}
                 </h2>
                 <button
-                  onClick={() => {
-                    setMenuSearch('');
-                    setAddItemModalOpen(true);
-                  }}
+                  onClick={() => setAddItemModalOpen(true)}
                   className="flex items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl"
                 >
                   <PlusIcon className="w-5 h-5 mr-1.5" />
@@ -1024,7 +1007,9 @@ export default function App() {
           </p>
           <h1 className="text-2xl font-bold text-white mt-1">Менеджер</h1>
           <p className="text-xs text-gray-400">
-            Смена: {shiftDuration} · {currentShiftRevenue.toFixed(0)} {currency}
+            {shiftActive
+              ? `Смена: ${shiftDuration} · ${currentShiftRevenue.toFixed(0)} ${currency}`
+              : 'Смена неактивна (режим отчётов)'}
           </p>
         </div>
         <nav className="flex flex-col space-y-1.5">
@@ -1070,14 +1055,23 @@ export default function App() {
             onClick={handleSwitchUser}
             className="w-full bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2.5 px-4 rounded-xl"
           >
-            Сменить пользователя
+            {shiftActive ? 'Сменить пользователя' : 'Назад на главную'}
           </button>
-          <button
-            onClick={() => setEndShiftKeyModalOpen(true)}
-            className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-2.5 px-4 rounded-xl"
-          >
-            Завершить смену
-          </button>
+          {shiftActive ? (
+            <button
+              onClick={() => setEndShiftKeyModalOpen(true)}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-2.5 px-4 rounded-xl"
+            >
+              Завершить смену
+            </button>
+          ) : (
+            <button
+              onClick={() => setStartShiftModalOpen(true)}
+              className="w-full bg-green-600 hover:bg-green-700 text-white font-semibold py-2.5 px-4 rounded-xl"
+            >
+              Начать смену
+            </button>
+          )}
         </div>
       </aside>
 
@@ -1086,7 +1080,9 @@ export default function App() {
         <div>
           <p className="text-xs text-purple-400 font-semibold">{venueInfo.name}</p>
           <p className="font-bold text-white text-sm">
-            Выручка: {currentShiftRevenue.toFixed(0)} {currency} · {shiftDuration}
+            {shiftActive
+              ? `Выручка: ${currentShiftRevenue.toFixed(0)} ${currency} · ${shiftDuration}`
+              : 'Смена закрыта · Отчёты и меню'}
           </p>
         </div>
         <div className="flex gap-2">
@@ -1096,12 +1092,21 @@ export default function App() {
           >
             Выход
           </button>
-          <button
-            onClick={() => setEndShiftKeyModalOpen(true)}
-            className="text-xs bg-red-600 px-2.5 py-1.5 rounded-lg font-semibold"
-          >
-            Закрыть
-          </button>
+          {shiftActive ? (
+            <button
+              onClick={() => setEndShiftKeyModalOpen(true)}
+              className="text-xs bg-red-600 px-2.5 py-1.5 rounded-lg font-semibold"
+            >
+              Закрыть
+            </button>
+          ) : (
+            <button
+              onClick={() => setStartShiftModalOpen(true)}
+              className="text-xs bg-green-600 px-2.5 py-1.5 rounded-lg font-semibold"
+            >
+              Начать
+            </button>
+          )}
         </div>
       </header>
 
@@ -1342,28 +1347,140 @@ export default function App() {
                       </div>
                     </div>
                     {expandedShiftId === shift.id && (
-                      <div className="p-4 border-t border-gray-700">
-                        <h4 className="font-semibold mb-2">Заказы за смену:</h4>
+                      <div className="p-4 border-t border-gray-700 space-y-3">
+                        {/* Shift summary strip */}
+                        <div className="grid grid-cols-3 gap-2 bg-gray-900/60 rounded-xl p-3 text-center text-xs sm:text-sm">
+                          <div>
+                            <p className="text-gray-400">Заказов</p>
+                            <p className="font-bold text-white">{shift.orders.length}</p>
+                          </div>
+                          <div>
+                            <p className="text-gray-400">Наличные</p>
+                            <p className="font-bold text-green-400">
+                              {shift.orders
+                                .filter((o) => o.paymentMethod !== 'card')
+                                .reduce((s, o) => s + o.total, 0)
+                                .toFixed(2)}{' '}
+                              {currency}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-gray-400">Карта</p>
+                            <p className="font-bold text-blue-400">
+                              {shift.orders
+                                .filter((o) => o.paymentMethod === 'card')
+                                .reduce((s, o) => s + o.total, 0)
+                                .toFixed(2)}{' '}
+                              {currency}
+                            </p>
+                          </div>
+                        </div>
+
+                        <h4 className="font-semibold text-sm text-gray-300">
+                          Заказы за смену (нажмите для полного состава):
+                        </h4>
                         {shift.orders.length > 0 ? (
-                          shift.orders.map((order) => (
-                            <div
-                              key={order.id}
-                              className="bg-gray-700 p-3 rounded-xl mb-2 flex justify-between"
-                            >
-                              <div>
-                                <p className="font-bold">
-                                  {order.tableName} ({order.waiterName})
-                                </p>
-                                <p className="text-xs text-gray-400">
-                                  {new Date(order.completedAt).toLocaleTimeString()} ·{' '}
-                                  {order.paymentMethod === 'card' ? 'Карта' : 'Наличные'}
-                                </p>
-                              </div>
-                              <p className="font-bold">
-                                {order.total.toFixed(2)} {currency}
-                              </p>
-                            </div>
-                          ))
+                          <div className="space-y-2">
+                            {shift.orders.map((order) => {
+                              const isOrderOpen = expandedShiftOrderId === order.id;
+                              return (
+                                <div
+                                  key={order.id}
+                                  className="bg-gray-700/80 border border-gray-600/60 rounded-xl overflow-hidden"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedShiftOrderId(isOrderOpen ? null : order.id)
+                                    }
+                                    className="w-full p-3 flex justify-between items-center text-left hover:bg-gray-700 transition-colors"
+                                  >
+                                    <div>
+                                      <p className="font-bold text-white">
+                                        {order.tableName} ({order.waiterName})
+                                      </p>
+                                      <p className="text-xs text-gray-300">
+                                        {new Date(order.completedAt).toLocaleTimeString()} ·{' '}
+                                        {order.paymentMethod === 'card' ? 'Карта' : 'Наличные'} ·{' '}
+                                        {order.orderItems.reduce((s, i) => s + i.quantity, 0)} поз.
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <p className="font-bold text-white">
+                                        {order.total.toFixed(2)} {currency}
+                                      </p>
+                                      <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        className={`h-4 w-4 text-gray-300 transition-transform ${
+                                          isOrderOpen ? 'rotate-180' : ''
+                                        }`}
+                                        fill="none"
+                                        viewBox="0 0 24 24"
+                                        stroke="currentColor"
+                                      >
+                                        <path
+                                          strokeLinecap="round"
+                                          strokeLinejoin="round"
+                                          strokeWidth={2}
+                                          d="M19 9l-7 7-7-7"
+                                        />
+                                      </svg>
+                                    </div>
+                                  </button>
+                                  {isOrderOpen && (
+                                    <div className="px-3 pb-3 pt-2 border-t border-gray-600/70 bg-gray-800/70 text-sm">
+                                      <div className="space-y-1 mb-2">
+                                        {order.orderItems.map((item) => (
+                                          <div
+                                            key={item.product.id}
+                                            className="flex justify-between text-gray-200"
+                                          >
+                                            <span>
+                                              {item.product.name} × {item.quantity}{' '}
+                                              <span className="text-xs text-gray-400">
+                                                ({item.product.price} {currency})
+                                              </span>
+                                            </span>
+                                            <span className="font-medium">
+                                              {item.product.price * item.quantity} {currency}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                      <div className="border-t border-gray-700 pt-2 space-y-0.5 text-xs sm:text-sm">
+                                        <div className="flex justify-between text-gray-400">
+                                          <span>Подытог:</span>
+                                          <span>
+                                            {order.subtotal} {currency}
+                                          </span>
+                                        </div>
+                                        {order.discount && (
+                                          <div className="flex justify-between text-yellow-400">
+                                            <span>
+                                              Скидка (
+                                              {order.discount.type === 'percentage'
+                                                ? `${order.discount.value}%`
+                                                : `${order.discount.value} ${currency}`}
+                                              ):
+                                            </span>
+                                            <span>
+                                              − {order.discountAmount.toFixed(2)} {currency}
+                                            </span>
+                                          </div>
+                                        )}
+                                        <div className="flex justify-between font-bold text-white pt-1">
+                                          <span>Итого:</span>
+                                          <span>
+                                            {order.total.toFixed(2)} {currency}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         ) : (
                           <p className="text-gray-400">Заказов за эту смену не было.</p>
                         )}
@@ -1616,7 +1733,7 @@ export default function App() {
 
   return (
     <>
-      {!shiftActive ? (
+      {!shiftActive && currentUserRole !== 'manager' ? (
         <div className="min-h-screen flex flex-col justify-center items-center bg-gray-900 p-4 text-center">
           <p className="text-sm font-semibold text-blue-400 uppercase tracking-wider mb-2">
             {venueInfo.name}
@@ -1624,14 +1741,25 @@ export default function App() {
           <HistoryIcon className="w-16 h-16 text-gray-500 mb-4" />
           <h1 className="text-3xl sm:text-5xl font-bold text-white mb-3">Смена неактивна</h1>
           <p className="text-base sm:text-xl text-gray-400 mb-8">
-            Нажмите, чтобы начать новый рабочий день.
+            Нажмите, чтобы начать новый рабочий день, или войдите как менеджер для просмотра отчётов.
           </p>
-          <button
-            onClick={() => setStartShiftModalOpen(true)}
-            className="bg-green-600 hover:bg-green-700 text-white font-bold py-4 px-10 rounded-xl text-xl sm:text-2xl"
-          >
-            Начать смену
-          </button>
+          <div className="flex flex-col sm:flex-row gap-3 w-full max-w-md justify-center">
+            <button
+              onClick={() => setStartShiftModalOpen(true)}
+              className="bg-green-600 hover:bg-green-700 text-white font-bold py-4 px-8 rounded-xl text-lg sm:text-xl"
+            >
+              Начать смену
+            </button>
+            <button
+              onClick={() => {
+                setManagerKeyError(null);
+                setPreShiftManagerModalOpen(true);
+              }}
+              className="bg-purple-600 hover:bg-purple-700 text-white font-bold py-4 px-6 rounded-xl text-lg"
+            >
+              Менеджер (отчёты)
+            </button>
+          </div>
           <button
             onClick={() => selectVenue(null)}
             className="mt-8 text-sm text-gray-400 hover:text-white"
@@ -1774,64 +1902,52 @@ export default function App() {
       </Modal>
 
       <Modal
-        title="Добавить товар в заказ"
+        title="Вход менеджера (отчёты и меню)"
+        isOpen={preShiftManagerModalOpen}
+        onClose={() => {
+          setPreShiftManagerModalOpen(false);
+          setManagerKeyError(null);
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const key = (
+              e.currentTarget.elements.namedItem('preShiftManagerKey') as HTMLInputElement
+            ).value;
+            handleManagerLogin(key);
+          }}
+        >
+          <p className="text-gray-300 text-sm mb-4">
+            Вы сможете посмотреть историю прошлых смен и отредактировать меню без открытия новой смены.
+          </p>
+          <input
+            type="password"
+            name="preShiftManagerKey"
+            placeholder="Ключ доступа менеджера"
+            className="w-full bg-gray-700 border border-gray-600 rounded-lg p-3 text-white mb-2 text-lg"
+            required
+            autoFocus
+          />
+          {managerKeyError && <p className="text-red-500 text-sm mb-4">{managerKeyError}</p>}
+          <button
+            type="submit"
+            className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-lg mt-2"
+          >
+            Войти в панель менеджера
+          </button>
+        </form>
+      </Modal>
+
+      <MenuPickerModal
         isOpen={addItemModalOpen}
         onClose={() => setAddItemModalOpen(false)}
-      >
-        <input
-          type="text"
-          value={menuSearch}
-          onChange={(e) => setMenuSearch(e.target.value)}
-          placeholder="Поиск по меню..."
-          className="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white mb-3 text-sm"
-        />
-        <div className="max-h-80 overflow-y-auto space-y-3">
-          {filteredMenu.length === 0 ? (
-            <p className="text-gray-400 text-sm text-center py-6">Ничего не найдено</p>
-          ) : (
-            filteredMenu.map((category) => (
-              <div key={category.id}>
-                <h3 className="text-base font-semibold text-gray-300 border-b border-gray-700 pb-1 mb-2">
-                  {category.name}
-                </h3>
-                <div className="space-y-1 pl-1 mb-2">
-                  {category.products.map((product) => (
-                    <button
-                      key={product.id}
-                      onClick={() => handleAddItemToOrder(product)}
-                      className="w-full text-left flex justify-between p-2.5 rounded-lg hover:bg-blue-600 transition-colors"
-                    >
-                      <span>{product.name}</span>
-                      <span>
-                        {product.price} {currency}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                {category.subcategories.map((sub) => (
-                  <div key={sub.id} className="pl-2 mb-2">
-                    <h4 className="text-sm font-medium text-gray-400">{sub.name}</h4>
-                    <div className="space-y-1 mt-1">
-                      {sub.products.map((product) => (
-                        <button
-                          key={product.id}
-                          onClick={() => handleAddItemToOrder(product)}
-                          className="w-full text-left flex justify-between p-2.5 rounded-lg hover:bg-blue-600 transition-colors"
-                        >
-                          <span>{product.name}</span>
-                          <span>
-                            {product.price} {currency}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ))
-          )}
-        </div>
-      </Modal>
+        menu={menu}
+        currency={currency}
+        orderItems={currentSelectedTable?.orderItems || []}
+        onAddProduct={handleAddItemToOrder}
+        onRemoveProduct={handleRemoveItemFromOrder}
+      />
 
       <Modal
         title="Применить скидку"

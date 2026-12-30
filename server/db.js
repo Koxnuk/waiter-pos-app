@@ -5,55 +5,111 @@ const bcrypt = require('bcryptjs');
 
 const DEFAULT_MENU = [
   {
-    id: 'cat1',
+    id: 'cat-drinks',
     name: 'Напитки',
     products: [],
     subcategories: [
       {
-        id: 'sub1',
-        name: 'Горячие',
+        id: 'sub-soft',
+        name: 'Безалкогольные',
         products: [
-          { id: 'prod1', name: 'Кофе', price: 150 },
-          { id: 'prod2', name: 'Чай', price: 100 },
+          { id: 'prod-limonad-mango', name: 'Лимонад Манго-Маракуйя', price: 290 },
+          { id: 'prod-limonad-berry', name: 'Ягодный лимонад', price: 270 },
+          { id: 'prod-cola', name: 'Кола / Тоник', price: 180 },
+          { id: 'prod-fresh', name: 'Апельсиновый фреш', price: 320 },
         ],
       },
       {
-        id: 'sub2',
-        name: 'Холодные',
+        id: 'sub-alc',
+        name: 'Алкогольные',
         products: [
-          { id: 'prod3', name: 'Лимонад', price: 120 },
-          { id: 'prod4', name: 'Сок', price: 110 },
+          { id: 'prod-aperol', name: 'Апероль Шприц', price: 590 },
+          { id: 'prod-mojito', name: 'Мохито классический', price: 540 },
+          { id: 'prod-negroni', name: 'Негрони', price: 620 },
+          { id: 'prod-beer', name: 'Крафтовое пиво 0.5', price: 390 },
+        ],
+      },
+      {
+        id: 'sub-hot',
+        name: 'Горячие',
+        products: [
+          { id: 'prod-cappuccino', name: 'Капучино', price: 240 },
+          { id: 'prod-raf', name: 'Лавандовый раф', price: 290 },
+          { id: 'prod-tea-sea', name: 'Облепиховый чай 600 мл', price: 350 },
+          { id: 'prod-tea-puer', name: 'Пуэр выдержанный', price: 380 },
         ],
       },
     ],
   },
   {
-    id: 'cat2',
-    name: 'Основные блюда',
+    id: 'cat-food',
+    name: 'Закуски и кухня',
     products: [],
     subcategories: [
       {
-        id: 'sub3',
-        name: 'Супы',
-        products: [{ id: 'prod5', name: 'Борщ', price: 250 }],
+        id: 'sub-snacks',
+        name: 'Закуски',
+        products: [
+          { id: 'prod-fries', name: 'Картофель фри с трюфельным соусом', price: 320 },
+          { id: 'prod-cheese', name: 'Сырная тарелка с мёдом', price: 650 },
+          { id: 'prod-bruschetta', name: 'Брускетты с лососем и авокадо', price: 490 },
+          { id: 'prod-nachos', name: 'Начос с гуакамоле и сальсой', price: 410 },
+        ],
       },
       {
-        id: 'sub4',
+        id: 'sub-mains',
         name: 'Горячее',
         products: [
-          { id: 'prod6', name: 'Стейк', price: 700 },
-          { id: 'prod7', name: 'Паста', price: 450 },
+          { id: 'prod-burger', name: 'Фирменный бургер с мраморной говядиной', price: 690 },
+          { id: 'prod-pasta', name: 'Паста Карбонара', price: 540 },
+          { id: 'prod-steak', name: 'Стейк Рибай', price: 1450 },
+          { id: 'prod-tomyum', name: 'Том Ям с креветками', price: 620 },
         ],
       },
     ],
   },
   {
-    id: 'cat3',
-    name: 'Кальян',
+    id: 'cat-hookah',
+    name: 'Кальяны',
+    products: [],
+    subcategories: [
+      {
+        id: 'sub-hookah-light',
+        name: 'Лёгкий',
+        products: [
+          { id: 'prod-h-l-1', name: 'Лёгкий · Маракуйя + Персик', price: 1100 },
+          { id: 'prod-h-l-2', name: 'Лёгкий · Ягодный микс + Мята', price: 1100 },
+          { id: 'prod-h-l-3', name: 'Лёгкий · Дыня + Арбуз + Лёд', price: 1150 },
+        ],
+      },
+      {
+        id: 'sub-hookah-med',
+        name: 'Средний',
+        products: [
+          { id: 'prod-h-m-1', name: 'Средний · Грейпфрут + Малина', price: 1300 },
+          { id: 'prod-h-m-2', name: 'Средний · Кола + Лайм + Лёд', price: 1300 },
+          { id: 'prod-h-m-3', name: 'Средний · Манго + Ананас + Хвоя', price: 1350 },
+        ],
+      },
+      {
+        id: 'sub-hookah-strong',
+        name: 'Крепкий',
+        products: [
+          { id: 'prod-h-s-1', name: 'Крепкий · Двойное яблоко + Анис', price: 1500 },
+          { id: 'prod-h-s-2', name: 'Крепкий · Вишня + Табачный лист', price: 1500 },
+          { id: 'prod-h-s-3', name: 'Крепкий · Цитрус + Бергамот (Tangiers)', price: 1650 },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'cat-desserts',
+    name: 'Десерты',
     subcategories: [],
     products: [
-      { id: 'prod8', name: 'Классический', price: 800 },
-      { id: 'prod9', name: 'На грейпфруте', price: 1200 },
+      { id: 'prod-cheesecake', name: 'Чизкейк Сан-Себастьян', price: 420 },
+      { id: 'prod-fondant', name: 'Шоколадный фондан с мороженым', price: 450 },
+      { id: 'prod-tiramisu', name: 'Тирамису классический', price: 390 },
     ],
   },
 ];
